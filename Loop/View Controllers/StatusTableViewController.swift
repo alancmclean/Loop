@@ -782,6 +782,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             // Home tiles
             self.homeModel.insulinOnBoard = self.currentIOBDescription
+            if let total = self.totalDelivery {
+                self.homeModel.insulinToday = String(format: NSLocalizedString("%.1f U", comment: "Home tile value: insulin units (1: units)"), total)
+            }
             self.homeModel.carbsOnBoard = self.currentCOBDescription
             self.homeModel.eventualDescription = self.eventualGlucoseDescription
 

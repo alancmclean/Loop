@@ -88,6 +88,8 @@ final class HomeViewModel: ObservableObject {
     @Published var insulinOnBoard: String?
     @Published var carbsOnBoard: String?
     @Published var basalRate: String?
+    /// Insulin delivered since midnight (basal + bolus).
+    @Published var insulinToday: String?
 
     @Published var unit: HKUnit = .milligramsPerDeciliter
 
@@ -376,10 +378,15 @@ struct HomeStatsView: View {
     @ObservedObject var model: HomeViewModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            tile(NSLocalizedString("Insulin active", comment: "Home tile title"), model.insulinOnBoard, action: model.onInsulinTap)
-            tile(NSLocalizedString("Carbs active", comment: "Home tile title"), model.carbsOnBoard, action: model.onCarbsTap)
-            tile(NSLocalizedString("Basal now", comment: "Home tile title"), model.basalRate, action: model.onInsulinTap)
+        Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+            GridRow {
+                tile(NSLocalizedString("Insulin today", comment: "Home tile title: total insulin delivered since midnight"), model.insulinToday, action: model.onInsulinTap)
+                tile(NSLocalizedString("Insulin active", comment: "Home tile title"), model.insulinOnBoard, action: model.onInsulinTap)
+            }
+            GridRow {
+                tile(NSLocalizedString("Carbs active", comment: "Home tile title"), model.carbsOnBoard, action: model.onCarbsTap)
+                tile(NSLocalizedString("Basal now", comment: "Home tile title"), model.basalRate, action: model.onInsulinTap)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
