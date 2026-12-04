@@ -116,6 +116,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
                     self?.reloadData(animated: true)
                 }
             },
+            notificationCenter.addObserver(forName: .snackNudgeSettingsDidChange, object: nil, queue: nil) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.refreshContext.update(with: .status)
+                    self?.reloadData(animated: true)
+                }
+            },
         ]
 
         automaticDosingStatus.$automaticDosingEnabled
@@ -619,6 +625,16 @@ final class StatusTableViewController: LoopChartsTableViewController {
             } else {
                 self.statusCharts.setPredictedGlucoseValues([])
             }
+
+            // Snack Nudge: display-only line, recomputed from real samples on every reload.
+            // Never stored and never passed to dosing; the real dots above are unchanged.
+            if let glucoseSamples = glucoseSamples {
+                self.snackNudgeGlucoseSamples = glucoseSamples
+            }
+            let snackNudge = SnackNudge.chartValues(glucose: self.snackNudgeGlucoseSamples,
+                                                    predicted: predictedGlucoseValues ?? [])
+            self.statusCharts.setSnackNudgeValues(snackNudge.values)
+
             if !FeatureFlags.predictedGlucoseChartClampEnabled,
                 let lastPoint = self.statusCharts.glucose.predictedGlucosePoints.last?.y
             {
@@ -735,6 +751,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
     // MARK: Glucose
 
     private var eventualGlucoseDescription: String?
+
+    /// Last real samples drawn, so the Snack Nudge line survives reloads that don't refetch glucose.
+    private var snackNudgeGlucoseSamples: [StoredGlucoseSample] = []
 
     // MARK: IOB
 
@@ -1220,11 +1239,14 @@ final class StatusTableViewController: LoopChartsTableViewController {
         case .charts:
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
-                if let eventualGlucose = eventualGlucoseDescription {
-                    cell.setSubtitleLabel(label: String(format: NSLocalizedString("Eventually %@", comment: "The subtitle format describing eventual glucose. (1: localized glucose value description)"), eventualGlucose))
-                } else {
-                    cell.setSubtitleLabel(label: nil)
+                var subtitle: String? = eventualGlucoseDescription.map {
+                    String(format: NSLocalizedString("Eventually %@", comment: "The subtitle format describing eventual glucose. (1: localized glucose value description)"), $0)
                 }
+                if statusCharts.snackNudgeShowing {
+                    let nudge = NSLocalizedString("Nudge on", comment: "Glucose chart subtitle shown when the snack nudge line is drawn")
+                    subtitle = subtitle.map { "\($0) · \(nudge)" } ?? nudge
+                }
+                cell.setSubtitleLabel(label: subtitle)
                 cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
             case .iob:
                 if let currentIOB = currentIOBDescription {
