@@ -71,6 +71,7 @@
 		1DDE273E24AEA4B000796622 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DE09BA824A3E23F009EE9F9 /* SettingsView.swift */; };
 		D2F244A7C6BE52979CC91DB9 /* OrefDosingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 622493F492B7E2B781671D36 /* OrefDosingView.swift */; };
 		5F75AE6B2AC9106ECE4E7321 /* SnackNudgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D172D67F00886763B5130451 /* SnackNudgeView.swift */; };
+		5DDB726B57C9037AC9948B76 /* HomeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0ACA032123469E9E4564863 /* HomeViews.swift */; };
 		C6BF5FCDAA013BC97AF5C85B /* WeeklyReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */; };
 		E70D741F7DA314C532DBCBF4 /* AdaptiveOverrideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */; };
 		1DDE274024AEA4F200796622 /* NotificationsCriticalAlertPermissionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DA46B5F2492E2E300D71A63 /* NotificationsCriticalAlertPermissionsView.swift */; };
@@ -824,6 +825,7 @@
 		1DE09BA824A3E23F009EE9F9 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		622493F492B7E2B781671D36 /* OrefDosingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrefDosingView.swift; sourceTree = "<group>"; };
 		D172D67F00886763B5130451 /* SnackNudgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnackNudgeView.swift; sourceTree = "<group>"; };
+		A0ACA032123469E9E4564863 /* HomeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeViews.swift; sourceTree = "<group>"; };
 		F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyReportView.swift; sourceTree = "<group>"; };
 		4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverrideView.swift; sourceTree = "<group>"; };
 		1DFE9E162447B6270082C280 /* UserNotificationAlertSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserNotificationAlertSchedulerTests.swift; sourceTree = "<group>"; };
@@ -2030,6 +2032,7 @@
 				1DE09BA824A3E23F009EE9F9 /* SettingsView.swift */,
 				622493F492B7E2B781671D36 /* OrefDosingView.swift */,
 				D172D67F00886763B5130451 /* SnackNudgeView.swift */,
+				A0ACA032123469E9E4564863 /* HomeViews.swift */,
 				F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */,
 				4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */,
 				DDC389FB2A2BC6670066E2E8 /* SettingsView+algorithmExperimentsSection.swift */,
@@ -3584,6 +3587,7 @@
 				1DDE273E24AEA4B000796622 /* SettingsView.swift in Sources */,
 				D2F244A7C6BE52979CC91DB9 /* OrefDosingView.swift in Sources */,
 				5F75AE6B2AC9106ECE4E7321 /* SnackNudgeView.swift in Sources */,
+				5DDB726B57C9037AC9948B76 /* HomeViews.swift in Sources */,
 				C6BF5FCDAA013BC97AF5C85B /* WeeklyReportView.swift in Sources */,
 				E70D741F7DA314C532DBCBF4 /* AdaptiveOverrideView.swift in Sources */,
 				A9B607B0247F000F00792BE4 /* UserNotifications+Loop.swift in Sources */,

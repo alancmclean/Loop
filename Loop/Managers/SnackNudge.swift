@@ -2,25 +2,24 @@
 //  SnackNudge.swift
 //  Loop
 //
-//  Snack Nudge: an extra, display-only line on the home-screen glucose chart that reads
-//  higher than your real glucose, to make an unplanned snack feel less appealing.
+//  Snack Nudge: while active, the home screen's big glucose number and an extra chart line
+//  read higher than your real glucose, to make an unplanned snack feel less appealing.
 //
 //  Safety design (each point is covered by SnackNudgeTests):
-//  - Display only. The nudge series is computed at draw time from the real samples and
-//    handed to the status chart's alternate line. It is never stored, never written to
-//    HealthKit, Nightscout or anywhere else, and never passed to any dosing code, Loop or OpenAPS.
-//  - While the line shows, press-and-hold readouts on the glucose chart are off, so a nudge
-//    value can never be read out as a number.
-//  - Real data is never altered. The real glucose dots, the HUD, the Watch, widgets, the
-//    bolus and carb screens and the prediction screen all keep showing real values.
-//  - Lows are never misrepresented, and neither is anything heading toward one. The line
-//    is hidden entirely unless ALL of these hold for the latest reading:
+//  - Display only. Nudge values are computed at draw time from the real samples for the home
+//    card and chart. They are never stored, never written to HealthKit, Nightscout or
+//    anywhere else, and never passed to any dosing code, Loop or OpenAPS.
+//  - Touch and hold the big number to see the real value; a "Nudge" chip marks it.
+//  - Real data is never altered. The real glucose dots, the sensor status HUD, the Watch,
+//    widgets, and the bolus, carb and prediction screens all keep showing real values.
+//  - Lows are never misrepresented, and neither is anything heading toward one. The nudge
+//    is off entirely (number and line real) unless ALL of these hold for the latest reading:
 //      • reading is fresh (≤ 10 min old)
 //      • real glucose ≥ 120 mg/dL
 //      • not falling faster than 1 mg/dL/min over the last 15 min (trend must be known)
 //      • Loop's own prediction stays ≥ 100 mg/dL for the next 60 min (prediction must exist)
-//  - The offset fades to zero as real glucose approaches 120, so the two lines merge
-//    rather than jump apart.
+//  - The offset fades to zero as real glucose approaches 120, so the nudge merges into
+//    the real value rather than jumping away from it.
 //
 //  Behavioral design:
 //  - A constant offset gets mentally subtracted within days. The maximum offset varies by
@@ -194,7 +193,7 @@ enum SnackNudge {
 // MARK: - LoopKit adapter (display only)
 
 extension SnackNudge {
-    /// Returns values for the chart's alternate line only. Do not store these or pass them to dosing.
+    /// Returns values for the home card and chart only. Do not store these or pass them to dosing.
     static func chartValues(glucose: [GlucoseValue],
                             predicted: [GlucoseValue],
                             settings: SnackNudgeSettings = .current,
