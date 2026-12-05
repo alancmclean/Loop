@@ -116,12 +116,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
                     self?.reloadData(animated: true)
                 }
             },
-            notificationCenter.addObserver(forName: .snackNudgeSettingsDidChange, object: nil, queue: nil) { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.refreshContext.update(with: .status)
-                    self?.reloadData(animated: true)
-                }
-            },
         ]
 
         automaticDosingStatus.$automaticDosingEnabled
@@ -170,8 +164,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         super.viewWillAppear(animated)
 
         navigationController?.setNavigationBarHidden(true, animated: animated)
-        navigationController?.setToolbarHidden(false, animated: animated)
-        styleHomeToolbar()
+        navigationController?.setToolbarHidden(true, animated: animated)
 
         updateToolbarItems()
 
@@ -300,14 +293,18 @@ final class StatusTableViewController: LoopChartsTableViewController {
         return item
     }
 
-    // MARK: Home action bar (pill buttons in the toolbar)
+    // MARK: Home action bar
+    //
+    // A bar floating over the bottom of the screen, not toolbar items: in the toolbar the four
+    // controls didn't fit, so iOS folded the trailing ones into its overflow (…) menu, where
+    // custom-view items can't be tapped.
 
     private lazy var carbsPill = makePill(title: NSLocalizedString("Carbs", comment: "Home action button: add carbs"),
-                                          systemImage: "plus", background: HomeTheme.coralUI, foreground: .white) { [weak self] in
+                                          background: HomeTheme.coralUI, foreground: .white) { [weak self] in
         self?.userTappedAddCarbs()
     }
     private lazy var bolusPill = makePill(title: NSLocalizedString("Bolus", comment: "Home action button: bolus"),
-                                          systemImage: "drop.fill", background: HomeTheme.inkUI, foreground: HomeTheme.groundUI) { [weak self] in
+                                          background: HomeTheme.inkUI, foreground: HomeTheme.groundUI) { [weak self] in
         self?.presentBolusScreen()
     }
     private lazy var presetsCircle: UIButton = {
@@ -319,31 +316,44 @@ final class StatusTableViewController: LoopChartsTableViewController {
         self?.presentSettings()
     }
 
-    private static func roundedFont(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
-        let base = UIFont.systemFont(ofSize: size, weight: weight)
-        guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
-        return UIFont(descriptor: descriptor, size: size)
-    }
+    private lazy var actionBar: UIStackView = {
+        let primary = UIStackView(arrangedSubviews: [carbsPill, bolusPill])
+        primary.spacing = 8
+        let secondary = UIStackView(arrangedSubviews: [presetsCircle, settingsCircle])
+        secondary.spacing = 10
+        primary.setContentHuggingPriority(.required, for: .horizontal)
+        secondary.setContentHuggingPriority(.required, for: .horizontal)
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let bar = UIStackView(arrangedSubviews: [primary, spacer, secondary])
+        bar.axis = .horizontal
+        bar.alignment = .center
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.heightAnchor.constraint(equalToConstant: Self.actionBarHeight).isActive = true
+        return bar
+    }()
+    private static let actionBarHeight: CGFloat = 50
+    private var actionBarBottom: NSLayoutConstraint?
 
-    private func makePill(title: String, systemImage: String, background: UIColor, foreground: UIColor, action: @escaping () -> Void) -> UIButton {
+    private func makePill(title: String, background: UIColor, foreground: UIColor, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.filled()
         config.title = title
-        config.image = UIImage(systemName: systemImage, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold))
-        config.imagePadding = 8
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var a = attributes
+            a.font = HomeType.uiFont(.button)
+            a.kern = HomeType.tracking(.button)
+            return a
+        }
         config.baseBackgroundColor = background
         config.baseForegroundColor = foreground
         config.cornerStyle = .capsule
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var a = attributes
-            a.font = Self.roundedFont(17, .bold)
-            return a
-        }
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 22, bottom: 0, trailing: 22)
         let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
         button.translatesAutoresizingMaskIntoConstraints = false
-        let width = max(110, (UIScreen.main.bounds.width - 160) / 2)
         NSLayoutConstraint.activate([
-            button.heightAnchor.constraint(equalToConstant: 48),
-            button.widthAnchor.constraint(equalToConstant: width)
+            button.heightAnchor.constraint(equalToConstant: Self.actionBarHeight),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 104)
         ])
         return button
     }
@@ -363,36 +373,43 @@ final class StatusTableViewController: LoopChartsTableViewController {
         button.accessibilityLabel = label
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            button.heightAnchor.constraint(equalToConstant: 48),
-            button.widthAnchor.constraint(equalToConstant: 48)
+            button.heightAnchor.constraint(equalToConstant: Self.actionBarHeight),
+            button.widthAnchor.constraint(equalToConstant: Self.actionBarHeight)
         ])
         return button
     }
 
     private func setupToolbarItems() {
-        func fixedSpace(_ width: CGFloat) -> UIBarButtonItem {
-            UIBarButtonItem.fixedSpace(width)
-        }
-        func flexibleSpace() -> UIBarButtonItem {
-            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-        }
-
-        let items = [carbsPill, bolusPill, presetsCircle, settingsCircle].map { UIBarButtonItem(customView: $0) }
-        if #available(iOS 26, *) {
-            for item in items {
-                item.hidesSharedBackground = true
-            }
-        }
-        toolbarItems = [items[0], fixedSpace(8), items[1], flexibleSpace(), items[2], fixedSpace(8), items[3]]
+        toolbarItems = []
+        actionBar.removeFromSuperview()
+        tableView.addSubview(actionBar)
+        let bottom = actionBar.bottomAnchor.constraint(equalTo: tableView.frameLayoutGuide.bottomAnchor, constant: -12)
+        actionBarBottom = bottom
+        NSLayoutConstraint.activate([
+            actionBar.leadingAnchor.constraint(equalTo: tableView.frameLayoutGuide.leadingAnchor, constant: 20),
+            actionBar.trailingAnchor.constraint(equalTo: tableView.frameLayoutGuide.trailingAnchor, constant: -20),
+            bottom
+        ])
     }
 
-    private func styleHomeToolbar() {
-        guard let toolbar = navigationController?.toolbar else { return }
-        let appearance = UIToolbarAppearance()
-        appearance.configureWithTransparentBackground()
-        toolbar.standardAppearance = appearance
-        toolbar.scrollEdgeAppearance = appearance
-        toolbar.compactAppearance = appearance
+    /// Keeps the bar above the home indicator and on top of the rows, and leaves room under
+    /// the last row so nothing ends up hidden behind it.
+    private func layoutActionBar() {
+        let constant = -max(view.safeAreaInsets.bottom, 12)
+        if actionBarBottom?.constant != constant { actionBarBottom?.constant = constant }
+        tableView.bringSubviewToFront(actionBar)
+        // Landscape is the full-screen chart; the bar would sit on top of it.
+        actionBar.isHidden = landscapeMode
+        let inset = landscapeMode ? 0 : Self.actionBarHeight + 24
+        if tableView.contentInset.bottom != inset {
+            tableView.contentInset.bottom = inset
+            tableView.verticalScrollIndicatorInsets.bottom = inset
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        layoutActionBar()
     }
 
     private func updateToolbarItems() {
@@ -718,14 +735,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 self.statusChartsPredictedValues = []
             }
 
-            // Snack Nudge: display-only line, recomputed from real samples on every reload.
-            // Never stored and never passed to dosing; the real dots above are unchanged.
             if let glucoseSamples = glucoseSamples {
-                self.snackNudgeGlucoseSamples = glucoseSamples
+                self.homeGlucoseSamples = glucoseSamples
             }
-            let snackNudge = SnackNudge.chartValues(glucose: self.snackNudgeGlucoseSamples,
-                                                    predicted: predictedGlucoseValues ?? [])
-            self.updateHomeGlucose(nudge: snackNudge)
+            self.updateHomeGlucose()
 
             if !FeatureFlags.predictedGlucoseChartClampEnabled,
                 let lastPoint = self.statusCharts.glucose.predictedGlucosePoints.last?.y
@@ -835,7 +848,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
     private enum Section: Int, CaseIterable {
         case alertWarning
         case hero
-        case hud
         case status
         case charts
     }
@@ -857,8 +869,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     private var eventualGlucoseDescription: String?
 
-    /// Last real samples drawn, so the Snack Nudge line survives reloads that don't refetch glucose.
-    private var snackNudgeGlucoseSamples: [StoredGlucoseSample] = []
+    /// Last samples drawn, so the home chart survives reloads that don't refetch glucose.
+    private var homeGlucoseSamples: [StoredGlucoseSample] = []
+
+    /// Past days of glucose from Apple Health, drawn behind today's line.
+    private lazy var homeHistory = HomeGlucoseHistoryLoader(healthStore: deviceManager.healthStore)
 
     private lazy var homeBasalFormatter: NumberFormatter = {
         let f = NumberFormatter()
@@ -880,13 +895,16 @@ final class StatusTableViewController: LoopChartsTableViewController {
         homeModel.onCarbsTap = { [weak self] in
             self?.performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: nil)
         }
+        homeModel.onHistoryDaysChange = { [weak self] in
+            self?.refreshHomeHistory()
+        }
+        homeModel.onScrubbingChange = { [weak self] scrubbing in
+            self?.tableView.isScrollEnabled = !scrubbing
+        }
     }
 
-    /// Feeds the home card and chart. Real values everywhere, except: while Snack Nudge is
-    /// active the big number shows the nudge value for the latest reading (touch and hold
-    /// shows the real one), and the chart adds the nudge line. Nothing here is stored or
-    /// reaches dosing.
-    private func updateHomeGlucose(nudge: (gate: SnackNudge.Gate, values: [GlucoseValue])) {
+    /// Feeds the home card and chart.
+    private func updateHomeGlucose() {
         let unit = statusCharts.glucose.glucoseUnit
         let model = homeModel
         model.unit = unit
@@ -894,9 +912,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
         func points(_ values: [GlucoseValue]) -> [HomeChartPoint] {
             values.map { HomeChartPoint(date: $0.startDate, value: $0.quantity.doubleValue(for: unit)) }
         }
-        model.glucose = points(snackNudgeGlucoseSamples)
+        model.glucose = points(homeGlucoseSamples)
         model.predicted = points(statusChartsPredictedValues)
-        model.nudge = nudge.gate == .active ? points(nudge.values) : []
 
         if let range = deviceManager.loopManager.settings.effectiveGlucoseTargetRangeSchedule()?.quantityRange(at: Date()) {
             model.targetRange = range.lowerBound.doubleValue(for: unit)...range.upperBound.doubleValue(for: unit)
@@ -905,26 +922,23 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
 
         let latest = deviceManager.glucoseStore.latestGlucose
-        let real = latest?.quantity.doubleValue(for: unit)
-        model.realGlucose = real
+        model.currentGlucose = latest?.quantity.doubleValue(for: unit)
         model.glucoseDate = latest?.startDate
-
-        var displayed = real
-        if nudge.gate == .active, let latest = latest,
-           let last = nudge.values.last, abs(last.startDate.timeIntervalSince(latest.startDate)) < 1 {
-            displayed = last.quantity.doubleValue(for: unit)
-        }
-        model.displayedGlucose = displayed
-        model.nudgeActive = displayed != real
 
         let display = deviceManager.glucoseDisplay(for: latest)
         model.trendSymbol = display?.trendType?.symbol
         model.trendDescription = display?.trendType?.localizedDescription
 
-        if let shown = displayed, let range = model.targetRange {
-            model.rangeState = shown < range.lowerBound ? .below : (shown > range.upperBound ? .above : .inRange)
-        } else {
-            model.rangeState = nil
+        refreshHomeHistory()
+    }
+
+    /// Loads the selected number of past days from Health (cached for the day; cheap to call).
+    private func refreshHomeHistory() {
+        let model = homeModel
+        let days = model.historyDays
+        homeHistory.load(days: days, unit: model.unit) { [weak model] days, history in
+            guard let model = model, model.historyDays == days, model.history != history else { return }
+            model.history = history
         }
     }
 
@@ -1042,9 +1056,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
         switch (hudWasVisible, hudIsVisible) {
         case (false, true):
-            tableView.insertRows(at: [IndexPath(row: 0, section: Section.hero.rawValue), IndexPath(row: 0, section: Section.hud.rawValue)], with: animated ? .top : .none)
+            tableView.insertRows(at: [IndexPath(row: 0, section: Section.hero.rawValue)], with: animated ? .top : .none)
         case (true, false):
-            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.hero.rawValue), IndexPath(row: 0, section: Section.hud.rawValue)], with: animated ? .top : .none)
+            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.hero.rawValue)], with: animated ? .top : .none)
         default:
             break
         }
@@ -1138,7 +1152,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch Section(rawValue: section)! {
         case .alertWarning:
             return shouldShowBannerWarning ? 1 : 0
-        case .hero, .hud:
+        case .hero:
             return shouldShowHUD ? 1 : 0
         case .charts:
             return ChartRow.allCases.count
@@ -1257,13 +1271,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
             cell.contentConfiguration = UIHostingConfiguration { [homeModel = self.homeModel] in HomeHeroView(model: homeModel) }.margins(.all, 0)
             cell.backgroundColor = .clear
             cell.selectionStyle = .none
-            return cell
-        case .hud:
-            let cell = tableView.dequeueReusableCell(withIdentifier: HUDViewTableViewCell.className, for: indexPath) as! HUDViewTableViewCell
-            hudView = cell.hudView
-            cell.backgroundColor = .clear
-            cell.contentView.backgroundColor = .clear
-
             return cell
         case .charts:
             let cell = tableView.dequeueReusableCell(withIdentifier: Self.homeCellIdentifier, for: indexPath)
@@ -1398,7 +1405,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch Section(rawValue: indexPath.section)! {
         case .charts:
             break
-        case .hero, .hud, .status, .alertWarning:
+        case .hero, .status, .alertWarning:
             break
         }
     }
@@ -1409,17 +1416,18 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch Section(rawValue: indexPath.section)! {
         case .charts:
             // Compute the height of the HUD, defaulting to 70
-            let hudHeight = ceil(hudView?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height ?? 74)
+            // The old status HUD row is gone; the glucose card above the chart sizes itself.
+            let hudHeight: CGFloat = 0
             var availableSize = landscapeMode ? max(tableView.bounds.width, tableView.bounds.height) : tableView.bounds.height
             availableSize -= (tableView.safeAreaInsets.top + tableView.safeAreaInsets.bottom + tableView.contentInset.top + hudHeight)
 
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
-                return landscapeMode ? max(200, availableSize) : max(240, 0.36 * availableSize)
+                return landscapeMode ? max(200, availableSize) : max(290, 0.42 * availableSize)
             case .stats:
                 return UITableView.automaticDimension
             }
-        case .hero, .hud, .status, .alertWarning:
+        case .hero, .status, .alertWarning:
             return UITableView.automaticDimension
         }
     }
@@ -1434,7 +1442,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 tableView.deselectRow(at: indexPath, animated: true)
                 presentUnmuteAlertConfirmation()
             }
-        case .hero, .hud:
+        case .hero:
             break
         case .status:
             switch StatusRow(rawValue: indexPath.row)! {
@@ -2127,10 +2135,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
             let rightSwipe = UISwipeGestureRecognizer(target: self, action: #selector(stepActiveScenarioBackward))
             rightSwipe.direction = .right
 
-            if let toolBar = navigationController?.toolbar {
-                toolBar.addGestureRecognizer(leftSwipe)
-                toolBar.addGestureRecognizer(rightSwipe)
-            }
+            actionBar.addGestureRecognizer(leftSwipe)
+            actionBar.addGestureRecognizer(rightSwipe)
         }
     }
 
