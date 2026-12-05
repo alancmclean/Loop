@@ -66,7 +66,8 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(nights.count, 1)
         XCTAssertEqual(nights[0].wake, h(5))
         XCTAssertEqual(nights[0].asleepDuration, 4.5 * 3600, accuracy: 1)
-        XCTAssertEqual(signals(at: h(6), AOContext(nights: nights)), [.shortSleep])
+        // An hour after waking from a short night: both short sleep and "just woke up".
+        XCTAssertEqual(signals(at: h(6), AOContext(nights: nights)), [.shortSleep, .justWoke])
     }
 
     func testSiteAgeAndLocation() {
