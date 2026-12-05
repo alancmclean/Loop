@@ -353,8 +353,6 @@ final class AdaptiveOverrideManager {
             healthStore.execute(query)
             observerQueries.append(query)
         }
-        // Asks only for types not yet decided (e.g. heart rate, added after you turned this on).
-        if config.enabled { requestHealthAuthorization() }
         Task { await update() }
     }
 
@@ -368,7 +366,7 @@ final class AdaptiveOverrideManager {
     static var healthReadTypes: Set<HKObjectType> {
         var types: Set<HKObjectType> = [HKObjectType.workoutType(), HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!]
         types.formUnion(AOHealthHistoryReader.readTypes)
-        for id in [HKQuantityTypeIdentifier.heartRateVariabilitySDNN, .restingHeartRate, .appleSleepingWristTemperature, .stepCount, .heartRate] {
+        for id in [HKQuantityTypeIdentifier.heartRateVariabilitySDNN, .restingHeartRate, .appleSleepingWristTemperature, .stepCount] {
             if let t = HKObjectType.quantityType(forIdentifier: id) { types.insert(t) }
         }
         return types
@@ -783,9 +781,7 @@ final class AdaptiveOverrideManager {
         let (w, s, p, phys) = try await (workouts, sleep, pumpSites, physiology)
         let motionSamples: [AOMotionSample] = config.useMotionDetection ? await motion.samples(from: motionStart, to: end) : []
         let liveSessions = AOMotionWorkoutDetector().sessions(from: motionSamples, now: end)
-        let recentStart = max(start, now.addingTimeInterval(-32 * 24 * 3600))
-        async let heartRate = fetchHeartRate(start: recentStart, end: end)
-        var steps = try await fetchHourlySteps(start: recentStart, end: end)
+        var steps = try await fetchHourlySteps(start: max(start, now.addingTimeInterval(-32 * 24 * 3600)), end: end)
         // Live top-up: Health's step totals lag; the pedometer knows the last 2 h now.
         if let live = await pedometerSteps(from: end.addingTimeInterval(-2 * 3600), to: end) {
             let inHealth = AOSignalRules.steps(in: steps, before: end)
@@ -794,7 +790,7 @@ final class AdaptiveOverrideManager {
         return AOContext(workouts: AOMotionWorkoutDetector.merge(health: w, motion: liveSessions), nights: rules.nights(from: s),
                          siteChanges: mergeSiteChanges(pump: p, manual: manualSiteChanges),
                          hrv: phys.hrv, restingHeartRate: phys.rhr, wristTemperature: phys.temp,
-                         logs: logs, steps: steps, heartRate: try await heartRate)
+                         logs: logs, steps: steps)
     }
 
     /// Pump-reported changes are the source of truth for timing; a manual log within 3 h
@@ -883,38 +879,6 @@ final class AdaptiveOverrideManager {
                     if let q = stat.sumQuantity() {
                         // Stamp mid-hour so "steps before t" counts a whole hour only once it has mostly passed.
                         out.append(AOMetricSample(date: stat.startDate.addingTimeInterval(30 * 60), value: q.doubleValue(for: .count())))
-                    }
-                }
-                continuation.resume(returning: out)
-            }
-            healthStore.execute(query)
-        }
-    }
-
-    /// Heart rate as 15-minute averages (Health de-duplicates Watch and phone readings), stamped
-    /// at the end of each 15 minutes so "before t" only counts finished stretches.
-    private func fetchHeartRate(start: Date, end: Date) async throws -> [AOMetricSample] {
-        guard let type = HKObjectType.quantityType(forIdentifier: .heartRate) else { return [] }
-        let anchor = rules.calendar.startOfDay(for: start)
-        let unit = HKUnit.count().unitDivided(by: .minute())
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsCollectionQuery(quantityType: type,
-                                                    quantitySamplePredicate: HKQuery.predicateForSamples(withStart: start, end: end, options: []),
-                                                    options: .discreteAverage, anchorDate: anchor, intervalComponents: DateComponents(minute: 15))
-            query.initialResultsHandler = { _, collection, error in
-                if let error {
-                    let code = (error as? HKError)?.code
-                    if code == .errorAuthorizationDenied || code == .errorAuthorizationNotDetermined || code == .errorNoData {
-                        continuation.resume(returning: [])
-                    } else {
-                        continuation.resume(throwing: error)
-                    }
-                    return
-                }
-                var out: [AOMetricSample] = []
-                collection?.enumerateStatistics(from: start, to: end) { stat, _ in
-                    if let q = stat.averageQuantity() {
-                        out.append(AOMetricSample(date: stat.endDate, value: q.doubleValue(for: unit)))
                     }
                 }
                 continuation.resume(returning: out)
