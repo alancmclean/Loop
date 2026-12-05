@@ -113,6 +113,9 @@ struct AOSignal: Hashable, Codable, Comparable {
     /// Heart rate well above your resting rate while you're not moving: stress or adrenaline,
     /// which release glucose and raise insulin needs for a while.
     static let heartRateUpWhileStill = AOSignal(id: "heartRateUpWhileStill")
+    /// The first 3 hours after you get up, whenever that is ("feet on the floor"): insulin needs
+    /// often rise on waking. Loop's schedule assumes a fixed clock time; this follows your day.
+    static let justWoke = AOSignal(id: "justWoke")
 
     static func siteLocation(_ name: String) -> AOSignal {
         AOSignal(id: locationPrefix + name.trimmingCharacters(in: .whitespaces).lowercased())
@@ -139,6 +142,7 @@ struct AOSignal: Hashable, Codable, Comparable {
         case .weekend: return "Weekend"
         case .recentMovement: return "Moving around (last 2 h)"
         case .heartRateUpWhileStill: return "Heart rate up while still (stress)"
+        case .justWoke: return "Just woke up (first 3 h)"
         default:
             if id.hasPrefix(Self.locationPrefix) {
                 return "Site: " + id.dropFirst(Self.locationPrefix.count).capitalized
@@ -171,6 +175,12 @@ struct AOSignalRules {
     var stillHeartRateRise: Double = 25
     var stillHeartRateWindow: TimeInterval = 30 * 60
     var stillMaxSteps: Double = 400
+    /// "Just woke up": this long after waking. Waking comes from sleep data when there is any,
+    /// otherwise from steps: the first hour with `wakeSteps`+ after `quietHours`+ hours under `quietSteps`.
+    var justWokeWindow: TimeInterval = 3 * 3600
+    var quietHours = 5
+    var quietSteps: Double = 30
+    var wakeSteps: Double = 60
     var minBaselineSamples = 7
     var calendar = Calendar.current
 
@@ -231,6 +241,43 @@ struct AOSignalRules {
         case .low: return r < mean - threshold
         case .high: return r > mean + threshold
         }
+    }
+
+    // MARK: Waking
+
+    /// When you last got up before `date` (within the last 18 h), or nil if it can't be told.
+    func lastWake(before date: Date, context c: AOContext) -> Date? {
+        if let night = c.nights.last(where: { $0.wake <= date && date.timeIntervalSince($0.wake) < 18 * 3600 }) {
+            return night.wake
+        }
+        return wakeFromSteps(c.steps, before: date)
+    }
+
+    /// Phone steps: the start of the first active hour after a long quiet stretch (overnight).
+    /// Hours with no step data count as quiet. Only finished-enough hours are counted: hourly
+    /// samples are stamped mid-hour, plus a live top-up stamped just before now.
+    func wakeFromSteps(_ samples: [AOMetricSample], before date: Date) -> Date? {
+        guard let endHour = calendar.dateInterval(of: .hour, for: date)?.start else { return nil }
+        let startHour = endHour.addingTimeInterval(-18 * 3600)
+        var perHour: [Date: Double] = [:]
+        for s in samples where s.date >= startHour && s.date < date {
+            guard let hour = calendar.dateInterval(of: .hour, for: s.date)?.start else { continue }
+            perHour[hour, default: 0] += s.value
+        }
+        var wake: Date?
+        var quietRun = 0
+        var hour = startHour
+        while hour <= endHour {
+            let steps = perHour[hour] ?? 0
+            if steps < quietSteps {
+                quietRun += 1
+            } else {
+                if steps >= wakeSteps && quietRun >= quietHours { wake = hour }
+                quietRun = 0
+            }
+            hour = hour.addingTimeInterval(3600)
+        }
+        return wake
     }
 
     // MARK: Heart rate
@@ -307,6 +354,10 @@ struct AOSignalRules {
 
         if AOSignalRules.steps(in: c.steps, before: date) >= recentMovementSteps {
             result[.recentMovement] = calendar.dateInterval(of: .hour, for: date)?.start ?? date
+        }
+
+        if let wake = lastWake(before: date, context: c), date.timeIntervalSince(wake) < justWokeWindow {
+            result[.justWoke] = wake
         }
 
         if result[.exerciseEarly] == nil, heartRateUpWhileStill(at: date, context: c) {

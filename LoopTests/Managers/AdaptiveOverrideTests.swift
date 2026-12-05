@@ -358,6 +358,30 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertFalse(signals(at: t0, AOContext(steps: [AOMetricSample(date: m(-30, from: t0), value: 300)])).contains(.recentMovement))
     }
 
+    func testJustWokeFromSteps() {
+        // Evening steps, quiet 22:00-05:00 equivalent (hours -7...-2 have none), up at hour -1.
+        var steps = (8...12).map { AOMetricSample(date: m(30, from: h(-Double($0))), value: 250) }
+        steps.append(AOMetricSample(date: m(30, from: h(-1)), value: 400))
+        let ctx = AOContext(steps: steps)
+        XCTAssertEqual(rules.lastWake(before: t0, context: ctx), h(-1))
+        XCTAssertTrue(signals(at: t0, ctx).contains(.justWoke))
+        // Later the same morning, more steps; still the same wake, and over 3 h it's gone.
+        var later = steps
+        later.append(contentsOf: (0...3).map { AOMetricSample(date: m(30, from: h(Double($0))), value: 300) })
+        XCTAssertEqual(rules.lastWake(before: h(3), context: AOContext(steps: later)), h(-1))
+        XCTAssertFalse(signals(at: h(3), AOContext(steps: later)).contains(.justWoke))
+        // A short quiet stretch (a long meeting) isn't waking up.
+        var daytime = (5...18).map { AOMetricSample(date: m(30, from: h(-Double($0))), value: 200) }
+        daytime.append(AOMetricSample(date: m(30, from: h(-1)), value: 300))   // quiet for hours -4...-2 only
+        XCTAssertNil(rules.lastWake(before: t0, context: AOContext(steps: daytime)))
+    }
+
+    func testJustWokePrefersSleepData() {
+        let ctx = AOContext(nights: [AOSleepNight(wake: m(-50, from: t0), asleepDuration: 7 * 3600)])
+        XCTAssertEqual(rules.lastWake(before: t0, context: ctx), m(-50, from: t0))
+        XCTAssertTrue(signals(at: t0, ctx).contains(.justWoke))
+    }
+
     func testHeartRateUpWhileStill() {
         let resting = (1...7).map { AOMetricSample(date: h(-24 * Double($0)), value: 58) }
         let racing = [AOMetricSample(date: m(-15, from: t0), value: 92), AOMetricSample(date: t0, value: 88)]
