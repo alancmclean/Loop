@@ -287,14 +287,6 @@ extension SettingsView {
                             descriptiveText: NSLocalizedString("Trio's algorithm: shadow or active", comment: "Descriptive text for OpenAPS dosing settings"))
             }
 
-            NavigationLink(destination: SnackNudgeView()) {
-                LargeButton(action: { },
-                            includeArrow: false,
-                            imageView: Image(systemName: "hand.raised").resizable().scaledToFit().foregroundColor(.accentColor).frame(width: 40, height: 40),
-                            label: NSLocalizedString("Snack Nudge", comment: "Title text for button to snack nudge settings"),
-                            descriptiveText: NSLocalizedString("Chart line to discourage snacking", comment: "Descriptive text for snack nudge settings"))
-            }
-
             if let adaptiveOverrideManager = AdaptiveOverrideManager.shared {
                 NavigationLink(destination: AdaptiveOverrideView(manager: adaptiveOverrideManager)) {
                     LargeButton(action: { },
