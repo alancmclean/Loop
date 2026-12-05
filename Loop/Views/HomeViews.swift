@@ -490,7 +490,9 @@ struct HomeGlucoseChartView: View {
 
     /// Where the finger is while scrubbing; nil otherwise.
     @State private var scrubDate: Date?
-    @State private var scrubStartedAt: Date?
+    @State private var scrubbing = false
+    /// Resets itself if the system cancels the gesture, so scrubbing can never get stuck on.
+    @GestureState private var pressActive = false
 
     /// What the chart says at one moment: your reading (or Loop's prediction, ahead of now)
     /// and what past days usually did then.
@@ -635,6 +637,10 @@ struct HomeGlucoseChartView: View {
                 }
             }
             .sensoryFeedback(.selection, trigger: scrub?.date)
+            .sensoryFeedback(.impact(weight: .light), trigger: scrubbing) { _, started in started }
+            .onChange(of: pressActive) { _, active in
+                if !active { endScrub() }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(String(format: NSLocalizedString("Glucose chart: today over the past %d days. Opens the prediction details.", comment: "Home chart accessibility label (1: number of days)"), model.historyDays))
             .accessibilityAddTraits(.isButton)
@@ -657,27 +663,36 @@ struct HomeGlucoseChartView: View {
         .padding(.vertical, 6)
     }
 
-    /// Touch and drag to scrub; a quick tap still opens the prediction details.
+    /// Press and hold, then drag, to scrub; a quick tap still opens the prediction details.
+    /// A plain swipe isn't captured, so it scrolls the screen as usual.
     private func scrubGesture(proxy: ChartProxy, plot: CGRect, window: ClosedRange<Date>) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($pressActive) { value, state, _ in
+                if case .second(true, _) = value { state = true }
+            }
             .onChanged { value in
-                if scrubStartedAt == nil {
-                    scrubStartedAt = Date()
+                guard case .second(true, let drag) = value else { return }
+                if !scrubbing {
+                    scrubbing = true
                     model.onScrubbingChange(true)
                 }
-                let x = min(max(value.location.x - plot.minX, 0), plot.width)
-                if let date: Date = proxy.value(atX: x) {
-                    scrubDate = min(max(date, window.lowerBound), window.upperBound)
+                if let drag = drag {
+                    let x = min(max(drag.location.x - plot.minX, 0), plot.width)
+                    if let date: Date = proxy.value(atX: x) {
+                        scrubDate = min(max(date, window.lowerBound), window.upperBound)
+                    }
                 }
             }
-            .onEnded { value in
-                let moved = hypot(value.translation.width, value.translation.height)
-                let quick = Date().timeIntervalSince(scrubStartedAt ?? .distantPast) < 0.3
-                scrubDate = nil
-                scrubStartedAt = nil
-                model.onScrubbingChange(false)
-                if moved < 8 && quick { model.onChartTap() }
-            }
+            .onEnded { _ in endScrub() }
+            .exclusively(before: TapGesture().onEnded { model.onChartTap() })
+    }
+
+    private func endScrub() {
+        guard scrubbing else { return }
+        scrubbing = false
+        scrubDate = nil
+        model.onScrubbingChange(false)
     }
 
     private func readoutBubble(_ r: Readout) -> some View {
