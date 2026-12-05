@@ -175,6 +175,8 @@ final class HomeViewModel: ObservableObject {
     @Published var basalRate: String?
     /// Insulin delivered since midnight (basal + bolus).
     @Published var insulinToday: String?
+    /// Today so far against a typical day by the same time; nil until there's enough history.
+    @Published var insulinComparison: HomeInsulinComparison?
 
     @Published var unit: HKUnit = .milligramsPerDeciliter
 
@@ -242,6 +244,28 @@ final class HomeViewModel: ObservableObject {
         }
         if !current.isEmpty { segments.append(HomeHistoryTrace(id: "today-\(segments.count)", points: current)) }
         return segments
+    }
+}
+
+/// Insulin so far today against the median of recent days up to the same time of day.
+struct HomeInsulinComparison: Equatable {
+    let today: Double
+    let typical: Double
+
+    /// Whole-percent difference from typical (positive = more insulin than usual).
+    var percent: Int { Int(((today / typical - 1) * 100).rounded()) }
+    /// Within 10% counts as typical.
+    var isTypical: Bool { abs(percent) < 10 }
+
+    /// - Parameter days: Each past day's insulin from midnight to the same clock time as now.
+    static func make(today: Double, days: [Double]) -> HomeInsulinComparison? {
+        let usable = days.filter { $0 > 0 }.sorted()
+        guard usable.count >= 5 else { return nil }
+        let mid = usable.count / 2
+        let typical = usable.count % 2 == 0 ? (usable[mid - 1] + usable[mid]) / 2 : usable[mid]
+        // Early in the day the totals are too small for a percentage to mean much.
+        guard typical >= 2 else { return nil }
+        return HomeInsulinComparison(today: today, typical: typical)
     }
 }
 
@@ -407,20 +431,68 @@ final class HomeGlucoseHistoryLoader {
     }
 }
 
+/// Each of the last 14 days' insulin from midnight up to the current clock time, from Apple
+/// Health (read once a day), so today's total can be compared with a typical day by now.
+final class HomeInsulinHistoryLoader {
+    private let reader: AOHealthHistoryReader
+    private var cache: (dayStart: Date, doses: [AOInsulinDose])?
+    private var fetching = false
+    private var pending: (() -> Void)?
+    private static let days = 14
+
+    init(healthStore: HKHealthStore) {
+        reader = AOHealthHistoryReader(healthStore: healthStore)
+    }
+
+    /// Calls back on the main queue with one total per past day (days with nothing recorded are 0).
+    func sameTimeTotals(completion: @escaping ([Double]) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let calendar = Calendar.current
+        let now = Date()
+        let dayStart = calendar.startOfDay(for: now)
+        guard let cache = cache, cache.dayStart == dayStart else {
+            pending = { [weak self] in self?.sameTimeTotals(completion: completion) }
+            fetch(dayStart: dayStart)
+            return
+        }
+        let elapsed = now.timeIntervalSince(dayStart)
+        let totals: [Double] = (1...Self.days).compactMap { k -> Double? in
+            guard let start = calendar.date(byAdding: .day, value: -k, to: dayStart) else { return nil }
+            let end = start.addingTimeInterval(elapsed)
+            return cache.doses.reduce(0.0) { (sum: Double, dose: AOInsulinDose) -> Double in
+                // Spread each dose evenly over its duration and count only the part before `end`.
+                let overlap = min(dose.end, end).timeIntervalSince(max(dose.start, start))
+                guard overlap > 0 || (dose.end == dose.start && dose.start >= start && dose.start < end) else { return sum }
+                let duration = dose.end.timeIntervalSince(dose.start)
+                return sum + (duration > 0 ? dose.units * overlap / duration : dose.units)
+            }
+        }
+        completion(totals)
+    }
+
+    private func fetch(dayStart: Date) {
+        guard !fetching else { return }
+        fetching = true
+        let start = Calendar.current.date(byAdding: .day, value: -Self.days, to: dayStart) ?? dayStart
+        let reader = self.reader
+        Task {
+            let doses = try? await reader.insulin(start: start, end: dayStart)
+            DispatchQueue.main.async {
+                self.fetching = false
+                guard let doses = doses else { return }
+                self.cache = (dayStart, doses)
+                let next = self.pending
+                self.pending = nil
+                next?()
+            }
+        }
+    }
+}
+
 // MARK: - Glucose card
 
 struct HomeHeroView: View {
     @ObservedObject var model: HomeViewModel
-
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: Date())
-        switch hour {
-        case 5..<12: return NSLocalizedString("Good morning", comment: "Home greeting")
-        case 12..<17: return NSLocalizedString("Good afternoon", comment: "Home greeting")
-        case 17..<22: return NSLocalizedString("Good evening", comment: "Home greeting")
-        default: return NSLocalizedString("Hello, night owl", comment: "Home greeting")
-        }
-    }
 
     private var isStale: Bool {
         guard let date = model.glucoseDate else { return true }
@@ -428,43 +500,25 @@ struct HomeHeroView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(greeting)
-                    .homeStyle(.label)
-                    .foregroundColor(HomeTheme.muted)
-
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(model.currentGlucose.map(model.format) ?? "--")
-                        .homeStyle(.display)
-                        .foregroundColor(isStale ? HomeTheme.muted : HomeTheme.ink)
-                        .contentTransition(.numericText())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    if let trend = model.trendSymbol, !isStale {
-                        Text(trend)
-                            .homeStyle(.trend)
-                            .foregroundColor(HomeTheme.today)
-                    }
+        HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(model.currentGlucose.map(model.format) ?? "--")
+                    .homeStyle(.display)
+                    .foregroundColor(isStale ? HomeTheme.muted : HomeTheme.ink)
+                    .contentTransition(.numericText())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if let trend = model.trendSymbol, !isStale {
+                    Text(trend)
+                        .homeStyle(.trend)
+                        .foregroundColor(HomeTheme.today)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(accessibilityValue)
-
-                HStack(spacing: 6) {
-                    Text(model.unitLabel)
-                    if let date = model.glucoseDate {
-                        Text("·")
-                        TimelineView(.periodic(from: .now, by: 30)) { _ in
-                            Text(ageText(date))
-                                .foregroundColor(isStale ? HomeTheme.redText : HomeTheme.muted)
-                        }
-                    }
-                }
-                .font(HomeType.font(.body))
-                .foregroundColor(HomeTheme.muted)
-                .lineLimit(1)
             }
             .layoutPriority(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityValue)
+
+            Spacer(minLength: 12)
 
             HomeBolusPanel(model: model)
                 .frame(width: 122)
@@ -488,6 +542,7 @@ struct HomeHeroView: View {
         guard let value = model.currentGlucose else { return NSLocalizedString("No glucose reading", comment: "") }
         var text = "\(model.format(value)) \(model.unitLabel)"
         if let trend = model.trendDescription, !isStale { text += ", " + trend }
+        if let date = model.glucoseDate { text += ", " + ageText(date) }
         return text
     }
 
@@ -641,6 +696,11 @@ struct HomeBolusPanel: View {
 struct HomeGlucoseChartView: View {
     @ObservedObject var model: HomeViewModel
 
+    /// Past-day bands stay quiet so today's line reads first. The inner band sits on the
+    /// outer one, so the middle half shows at roughly double this.
+    static let outerBandOpacity = 0.07
+    static let innerBandOpacity = 0.07
+
     /// Where the finger is while scrubbing; nil otherwise.
     @State private var scrubDate: Date?
     @State private var scrubbing = false
@@ -676,7 +736,7 @@ struct HomeGlucoseChartView: View {
                 Spacer(minLength: 4)
                 periodPicker
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 16)
 
             Chart {
                 if let range = model.targetRange {
@@ -693,7 +753,7 @@ struct HomeGlucoseChartView: View {
                              yStart: .value("Low", bin.low),
                              yEnd: .value("High", bin.high),
                              series: .value("Band", "Outer"))
-                        .foregroundStyle(HomeTheme.history.opacity(0.16))
+                        .foregroundStyle(HomeTheme.history.opacity(Self.outerBandOpacity))
                         .interpolationMethod(.catmullRom)
                 }
                 ForEach(model.history.bins, id: \.date) { bin in
@@ -701,7 +761,7 @@ struct HomeGlucoseChartView: View {
                              yStart: .value("Lower quartile", bin.lowerQuartile),
                              yEnd: .value("Upper quartile", bin.upperQuartile),
                              series: .value("Band", "Inner"))
-                        .foregroundStyle(HomeTheme.history.opacity(0.22))
+                        .foregroundStyle(HomeTheme.history.opacity(Self.innerBandOpacity))
                         .interpolationMethod(.catmullRom)
                 }
                 ForEach(model.history.bins, id: \.date) { bin in
@@ -709,6 +769,19 @@ struct HomeGlucoseChartView: View {
                         .foregroundStyle(HomeTheme.historyMedian)
                         .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                         .interpolationMethod(.catmullRom)
+                }
+
+                // Value labels sit inside the plot, on their gridlines, so the chart can run edge to edge.
+                ForEach(yTicks, id: \.self) { value in
+                    RuleMark(y: .value("Grid", value))
+                        .foregroundStyle(HomeTheme.muted.opacity(0.14))
+                        .lineStyle(StrokeStyle(lineWidth: 0.5))
+                        .annotation(position: .top, alignment: .leading, spacing: 1) {
+                            Text(model.format(value))
+                                .homeStyle(.caption)
+                                .foregroundColor(HomeTheme.muted)
+                                .padding(.leading, 12)
+                        }
                 }
 
                 RuleMark(x: .value("Now", now))
@@ -769,14 +842,7 @@ struct HomeGlucoseChartView: View {
                         .foregroundStyle(HomeTheme.muted)
                 }
             }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                    AxisGridLine().foregroundStyle(HomeTheme.muted.opacity(0.12))
-                    AxisValueLabel()
-                        .font(HomeType.font(.caption))
-                        .foregroundStyle(HomeTheme.muted)
-                }
-            }
+            .chartYAxis(.hidden)
             .chartOverlay { proxy in
                 GeometryReader { geo in
                     let plot = proxy.plotFrame.map { geo[$0] } ?? geo.frame(in: .local)
@@ -789,7 +855,7 @@ struct HomeGlucoseChartView: View {
                             let width: CGFloat = 156
                             readoutBubble(scrub)
                                 .frame(width: width, alignment: .leading)
-                                .offset(x: min(max(plot.minX + x - width / 2, plot.minX), plot.maxX - width),
+                                .offset(x: min(max(plot.minX + x - width / 2, plot.minX + 8), plot.maxX - width - 8),
                                         y: plot.minY + 2)
                                 .allowsHitTesting(false)
                         }
@@ -807,11 +873,11 @@ struct HomeGlucoseChartView: View {
             .accessibilityAction { model.onChartTap() }
 
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
+        .padding(.top, 14)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(HomeTheme.card))
+        .background(HomeTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
     }
@@ -881,12 +947,29 @@ struct HomeGlucoseChartView: View {
         )
     }
 
+    /// Two or three round values inside the y range (away from its edges) for the inside labels.
+    private var yTicks: [Double] {
+        let domain = model.yDomain
+        let span = domain.upperBound - domain.lowerBound
+        guard span > 0 else { return [] }
+        let steps: [Double] = model.unit == .milligramsPerDeciliter ? [20, 25, 50, 100, 200] : [1, 2, 3, 5, 10]
+        let step = steps.first { span / $0 <= 4 } ?? steps.last!
+        let margin = span * 0.08
+        var ticks: [Double] = []
+        var v = (domain.lowerBound / step).rounded(.up) * step
+        while v <= domain.upperBound - margin {
+            if v >= domain.lowerBound + margin { ticks.append(v) }
+            v += step
+        }
+        return ticks
+    }
+
     /// The band with the median through it, matching how past days are drawn.
     private var typicalLegend: some View {
         HStack(spacing: 6) {
             ZStack {
-                RoundedRectangle(cornerRadius: 3).fill(HomeTheme.history.opacity(0.16)).frame(width: 16, height: 12)
-                RoundedRectangle(cornerRadius: 2).fill(HomeTheme.history.opacity(0.22)).frame(width: 16, height: 6)
+                RoundedRectangle(cornerRadius: 3).fill(HomeTheme.history.opacity(Self.outerBandOpacity)).frame(width: 16, height: 12)
+                RoundedRectangle(cornerRadius: 2).fill(HomeTheme.history.opacity(Self.innerBandOpacity)).frame(width: 16, height: 6)
                 Capsule().fill(HomeTheme.historyMedian).frame(width: 16, height: 1.5)
             }
             Text(NSLocalizedString("Typical", comment: "Home chart legend: median and usual range of past days"))
@@ -936,7 +1019,8 @@ struct HomeStatsView: View {
     var body: some View {
         Grid(horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                tile(NSLocalizedString("Insulin today", comment: "Home tile title: total insulin delivered since midnight"), model.insulinToday, action: model.onInsulinTap)
+                tile(NSLocalizedString("Insulin today", comment: "Home tile title: total insulin delivered since midnight"), model.insulinToday,
+                     accessory: AnyView(insulinComparisonBadge), action: model.onInsulinTap)
                 tile(NSLocalizedString("Insulin active", comment: "Home tile title"), model.insulinOnBoard, action: model.onInsulinTap)
             }
             GridRow {
@@ -948,22 +1032,56 @@ struct HomeStatsView: View {
         .padding(.vertical, 6)
     }
 
-    private func tile(_ title: String, _ value: String?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .homeStyle(.label)
-                    .foregroundColor(HomeTheme.muted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text(value ?? "--")
-                    .homeStyle(.value)
-                    .foregroundColor(HomeTheme.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+    /// Today's insulin so far against a typical day by this time.
+    @ViewBuilder
+    private var insulinComparisonBadge: some View {
+        if let c = model.insulinComparison {
+            HStack(spacing: 3) {
+                if !c.isTypical {
+                    Image(systemName: c.percent > 0 ? "arrow.up" : "arrow.down")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                Text(c.isTypical
+                     ? NSLocalizedString("Typical", comment: "Home insulin tile badge: about the same as usual")
+                     : String(format: NSLocalizedString("%d%%", comment: "Home insulin tile badge: percent above or below typical (1: percent)"), abs(c.percent)))
+                    .homeStyle(.caption)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
+            .foregroundColor(c.isTypical ? HomeTheme.muted : HomeTheme.ink)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(HomeTheme.chipNeutral))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(c.isTypical
+                ? NSLocalizedString("About typical for this time of day", comment: "")
+                : String(format: c.percent > 0
+                         ? NSLocalizedString("%d percent more than typical for this time of day", comment: "")
+                         : NSLocalizedString("%d percent less than typical for this time of day", comment: ""), abs(c.percent)))
+        }
+    }
+
+    private func tile(_ title: String, _ value: String?, accessory: AnyView? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(title)
+                        .homeStyle(.label)
+                        .foregroundColor(HomeTheme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(value ?? "--")
+                        .homeStyle(.value)
+                        .foregroundColor(HomeTheme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+                Spacer(minLength: 0)
+                if let accessory = accessory {
+                    accessory
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(HomeTheme.card))
         }
         .buttonStyle(.plain)
