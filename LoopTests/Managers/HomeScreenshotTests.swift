@@ -145,10 +145,11 @@ private struct HomeScreenshotScreen: View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: 62) // status bar / Dynamic Island
                 HomeHeroView(model: model)
+                // Like the app: the chart fills what the other rows and the action bar leave.
                 HomeGlucoseChartView(model: model)
-                    .frame(height: 330)
+                    .frame(maxHeight: .infinity)
                 HomeStatsView(model: model)
-                Spacer(minLength: 0)
+                Color.clear.frame(height: 50 + 24 + 34) // action bar inset + home indicator
             }
             actionBar
                 .padding(.horizontal, 20)
