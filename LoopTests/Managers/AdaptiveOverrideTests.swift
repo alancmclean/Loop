@@ -358,6 +358,28 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertFalse(signals(at: t0, AOContext(steps: [AOMetricSample(date: m(-30, from: t0), value: 300)])).contains(.recentMovement))
     }
 
+    func testHeartRateUpWhileStill() {
+        let resting = (1...7).map { AOMetricSample(date: h(-24 * Double($0)), value: 58) }
+        let racing = [AOMetricSample(date: m(-15, from: t0), value: 92), AOMetricSample(date: t0, value: 88)]
+        let calm = [AOMetricSample(date: m(-15, from: t0), value: 70), AOMetricSample(date: t0, value: 72)]
+
+        // Up 30+ bpm, sitting still.
+        XCTAssertTrue(signals(at: t0, AOContext(restingHeartRate: resting, heartRate: racing)).contains(.heartRateUpWhileStill))
+        // Normal heart rate.
+        XCTAssertFalse(signals(at: t0, AOContext(restingHeartRate: resting, heartRate: calm)).contains(.heartRateUpWhileStill))
+        // Walking explains it.
+        let walking = [AOMetricSample(date: m(-30, from: t0), value: 1200)]
+        XCTAssertFalse(signals(at: t0, AOContext(restingHeartRate: resting, steps: walking, heartRate: racing)).contains(.heartRateUpWhileStill))
+        // One reading isn't enough.
+        XCTAssertFalse(signals(at: t0, AOContext(restingHeartRate: resting, heartRate: [racing[1]])).contains(.heartRateUpWhileStill))
+        // No resting baseline yet.
+        XCTAssertFalse(signals(at: t0, AOContext(heartRate: racing)).contains(.heartRateUpWhileStill))
+        // During a workout it's exercise, not stress.
+        let ride = AOWorkout(start: m(-40, from: t0), end: m(-5, from: t0))
+        let during = signals(at: t0, AOContext(workouts: [ride], restingHeartRate: resting, heartRate: racing))
+        XCTAssertFalse(during.contains(.heartRateUpWhileStill))
+    }
+
     // MARK: Site failure
 
     func testSiteFailureDetected() {
