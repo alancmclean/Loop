@@ -519,7 +519,7 @@ final class AdaptiveOverrideTests: XCTestCase {
         let c = try JSONDecoder().decode(AOConfig.self, from: old)
         XCTAssertTrue(c.enabled)
         XCTAssertEqual(c.minScale, 0.85)
-        XCTAssertTrue(c.useAutosens)
+        XCTAssertFalse(c.useAutosens)   // off by default; old settings never had it
         XCTAssertEqual(try JSONDecoder().decode(AOConfig.self, from: JSONEncoder().encode(c)), c)
     }
 }
