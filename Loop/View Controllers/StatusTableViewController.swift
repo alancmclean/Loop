@@ -271,8 +271,62 @@ final class StatusTableViewController: LoopChartsTableViewController {
     private var bolusProgressReporter: DoseProgressReporter?
 
     private func updateBolusProgress() {
+        syncHomeBolus()
         if let cell = tableView.cellForRow(at: IndexPath(row: StatusRow.status.rawValue, section: Section.status.rawValue)) as? BolusProgressTableViewCell {
             cell.deliveredUnits = bolusProgressReporter?.progress.deliveredUnits
+        }
+    }
+
+    /// Mirrors the bolus part of the status row into the glucose card's bolus panel.
+    private func syncHomeBolus() {
+        let state: HomeBolusState
+        switch statusRowMode {
+        case .enactingBolus:
+            state = .starting
+        case .bolusing(let dose):
+            state = .delivering(delivered: bolusProgressReporter?.progress.deliveredUnits ?? 0, total: dose.programmedUnits)
+        case .cancelingBolus:
+            state = .canceling
+        default:
+            state = .idle
+        }
+        if homeModel.bolus != state {
+            let finished = homeModel.bolus != .idle && state == .idle
+            homeModel.bolus = state
+            if finished { refreshLastBolus() }
+        }
+    }
+
+    /// The most recent bolus in the last day, for the bolus panel when nothing is delivering.
+    private func refreshLastBolus() {
+        deviceManager.doseStore.getNormalizedDoseEntries(start: Date().addingTimeInterval(-24 * 3600), end: nil) { [weak self] result in
+            guard case .success(let doses) = result else { return }
+            let last = doses.filter { $0.type == .bolus }.max { $0.startDate < $1.startDate }
+            let value = last.map { HomeLastBolus(units: $0.deliveredUnits ?? $0.programmedUnits, date: $0.startDate) }
+            DispatchQueue.main.async {
+                guard let self = self, self.homeModel.lastBolus != value else { return }
+                self.homeModel.lastBolus = value
+            }
+        }
+    }
+
+    private func cancelBolus() {
+        guard case .bolusing = statusRowMode else { return }
+        updateBannerAndHUDandStatusRows(statusRowMode: .cancelingBolus, newSize: nil, animated: true)
+        deviceManager.pumpManager?.cancelBolus() { (result) in
+            DispatchQueue.main.async {
+                switch result {
+                case .success:
+                    break
+                case .failure(let error):
+                    self.presentErrorCancelingBolus(error)
+                    if case .inProgress(let dose) = self.bolusState {
+                        self.updateBannerAndHUDandStatusRows(statusRowMode: .bolusing(dose: dose), newSize: nil, animated: true)
+                    } else {
+                        self.updateBannerAndHUDandStatusRows(statusRowMode: .hidden, newSize: nil, animated: true)
+                    }
+                }
+            }
         }
     }
 
@@ -679,6 +733,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 reloadGroup.leave()
             }
 
+            refreshLastBolus()
+
             reloadGroup.enter()
             deviceManager.doseStore.getNormalizedDoseEntries(start: startDate, end: nil) { (result) -> Void in
                 switch result {
@@ -799,7 +855,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 self.homeModel.insulinToday = String(format: NSLocalizedString("%.1f U", comment: "Home tile value: insulin units (1: units)"), total)
             }
             self.homeModel.carbsOnBoard = self.currentCOBDescription
-            self.homeModel.eventualDescription = self.eventualGlucoseDescription
 
             self.tableView.beginUpdates()
             if let hudView = self.hudView {
@@ -898,6 +953,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         homeModel.onHistoryDaysChange = { [weak self] in
             self?.refreshHomeHistory()
         }
+        homeModel.onCancelBolus = { [weak self] in
+            self?.cancelBolus()
+        }
         homeModel.onScrubbingChange = { [weak self] scrubbing in
             self?.tableView.isScrollEnabled = !scrubbing
         }
@@ -977,6 +1035,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
             switch self {
             case .hidden:
                 return false
+            // Bolus progress lives in the glucose card's bolus panel now.
+            case .enactingBolus, .bolusing, .cancelingBolus:
+                return false
             default:
                 return true
             }
@@ -1040,6 +1101,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let oldStatusRowMode = self.statusRowMode
 
         self.statusRowMode = statusRowMode
+        syncHomeBolus()
 
         if newSize != nil {
             landscapeMode = traitCollection.verticalSizeClass == .compact
