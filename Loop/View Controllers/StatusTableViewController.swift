@@ -853,6 +853,13 @@ final class StatusTableViewController: LoopChartsTableViewController {
             self.homeModel.insulinOnBoard = self.currentIOBDescription
             if let total = self.totalDelivery {
                 self.homeModel.insulinToday = String(format: NSLocalizedString("%.1f U", comment: "Home tile value: insulin units (1: units)"), total)
+                self.homeInsulinHistory.sameTimeTotals { [weak self] days in
+                    guard let self = self else { return }
+                    let comparison = HomeInsulinComparison.make(today: total, days: days)
+                    if self.homeModel.insulinComparison != comparison {
+                        self.homeModel.insulinComparison = comparison
+                    }
+                }
             }
             self.homeModel.carbsOnBoard = self.currentCOBDescription
 
@@ -929,6 +936,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     /// Past days of glucose from Apple Health, drawn behind today's line.
     private lazy var homeHistory = HomeGlucoseHistoryLoader(healthStore: deviceManager.healthStore)
+
+    /// Recent days' insulin by this time of day, for the insulin-today comparison.
+    private lazy var homeInsulinHistory = HomeInsulinHistoryLoader(healthStore: deviceManager.healthStore)
 
     private lazy var homeBasalFormatter: NumberFormatter = {
         let f = NumberFormatter()
