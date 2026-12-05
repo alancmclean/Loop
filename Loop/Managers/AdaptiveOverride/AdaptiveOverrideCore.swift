@@ -87,6 +87,8 @@ struct AOContext {
     var meals: [Date] = []
     /// Step counts (hourly totals from Health, plus a live pedometer top-up for the last 2 h).
     var steps: [AOMetricSample] = []
+    /// Heart rate, 15-minute averages from Health (stamped at the end of each 15 minutes).
+    var heartRate: [AOMetricSample] = []
 }
 
 // MARK: - Signals
@@ -108,6 +110,9 @@ struct AOSignal: Hashable, Codable, Comparable {
     static let weekend = AOSignal(id: "weekend")
     /// 1,000+ steps in the last 2 hours (walking around, errands).
     static let recentMovement = AOSignal(id: "recentMovement")
+    /// Heart rate well above your resting rate while you're not moving: stress or adrenaline,
+    /// which release glucose and raise insulin needs for a while.
+    static let heartRateUpWhileStill = AOSignal(id: "heartRateUpWhileStill")
 
     static func siteLocation(_ name: String) -> AOSignal {
         AOSignal(id: locationPrefix + name.trimmingCharacters(in: .whitespaces).lowercased())
@@ -133,6 +138,7 @@ struct AOSignal: Hashable, Codable, Comparable {
         case .stress: return "Stress (logged)"
         case .weekend: return "Weekend"
         case .recentMovement: return "Moving around (last 2 h)"
+        case .heartRateUpWhileStill: return "Heart rate up while still (stress)"
         default:
             if id.hasPrefix(Self.locationPrefix) {
                 return "Site: " + id.dropFirst(Self.locationPrefix.count).capitalized
@@ -160,6 +166,11 @@ struct AOSignalRules {
     var stressWindow: TimeInterval = 6 * 3600
     var physiologyBaselineDays: Double = 30
     var recentMovementSteps: Double = 1000
+    /// "Heart rate up while still": average over `stillHeartRateWindow` at least this far above
+    /// your resting rate (median of the last 7 days), with fewer than `stillMaxSteps` in the last 90 min.
+    var stillHeartRateRise: Double = 25
+    var stillHeartRateWindow: TimeInterval = 30 * 60
+    var stillMaxSteps: Double = 400
     var minBaselineSamples = 7
     var calendar = Calendar.current
 
@@ -222,6 +233,25 @@ struct AOSignalRules {
         }
     }
 
+    // MARK: Heart rate
+
+    /// Your resting heart rate: the median of Health's daily resting values in the 7 days before `date`.
+    func restingHeartRate(_ samples: [AOMetricSample], before date: Date) -> Double? {
+        let values = samples.filter { $0.date < date && $0.date >= date.addingTimeInterval(-7 * 24 * 3600) }.map(\.value).sorted()
+        guard values.count >= 3 else { return nil }
+        return values[values.count / 2]
+    }
+
+    /// Heart rate clearly up with no movement to explain it. Needs at least two 15-minute averages
+    /// in the window, so one odd reading can't trigger it, and a resting baseline to compare with.
+    func heartRateUpWhileStill(at date: Date, context c: AOContext) -> Bool {
+        let recent = c.heartRate.filter { $0.date > date.addingTimeInterval(-stillHeartRateWindow) && $0.date <= date }
+        guard recent.count >= 2, let resting = restingHeartRate(c.restingHeartRate, before: date) else { return false }
+        let average = recent.reduce(0) { $0 + $1.value } / Double(recent.count)
+        guard average >= resting + stillHeartRateRise else { return false }
+        return AOSignalRules.steps(in: c.steps, before: date, window: 90 * 60) < stillMaxSteps
+    }
+
     // MARK: Active signals
 
     /// Signals active at `date`, each with an identifier for the episode that caused it
@@ -277,6 +307,10 @@ struct AOSignalRules {
 
         if AOSignalRules.steps(in: c.steps, before: date) >= recentMovementSteps {
             result[.recentMovement] = calendar.dateInterval(of: .hour, for: date)?.start ?? date
+        }
+
+        if result[.exerciseEarly] == nil, heartRateUpWhileStill(at: date, context: c) {
+            result[.heartRateUpWhileStill] = calendar.dateInterval(of: .hour, for: date)?.start ?? date
         }
 
         // Weekend is not used as a signal: in simulation it produced false patterns
