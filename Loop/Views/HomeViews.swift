@@ -525,17 +525,11 @@ struct HomeHeroView: View {
                 .frame(maxHeight: .infinity)
         }
         .fixedSize(horizontal: false, vertical: true)
+        // No card behind the number: it sits on the screen background; only the bolus panel is filled.
         .padding(.leading, 22)
-        .padding(.trailing, 14)
-        .padding(.vertical, 14)
+        .padding(.trailing, 16)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(HomeTheme.card)
-                .shadow(color: HomeTheme.blue.opacity(0.08), radius: 16, y: 8)
-        )
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
     }
 
     private var accessibilityValue: String {
@@ -836,7 +830,7 @@ struct HomeGlucoseChartView: View {
             .chartPlotStyle { $0.clipped() }
             .chartLegend(.hidden)
             .chartXAxis {
-                AxisMarks(values: .stride(by: .hour, count: 2)) { _ in
+                AxisMarks(values: xTicks(window)) { _ in
                     AxisValueLabel(format: .dateTime.hour())
                         .font(HomeType.font(.caption))
                         .foregroundStyle(HomeTheme.muted)
@@ -945,6 +939,24 @@ struct HomeGlucoseChartView: View {
                 .fill(HomeTheme.card)
                 .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
         )
+    }
+
+    /// Every second whole hour in the window, skipping any within 25 minutes of either edge so
+    /// no label is cut off where the chart meets the card edge.
+    private func xTicks(_ window: ClosedRange<Date>) -> [Date] {
+        let calendar = Calendar.current
+        let margin: TimeInterval = 25 * 60
+        guard var hour = calendar.dateInterval(of: .hour, for: window.lowerBound)?.end else { return [] }
+        var ticks: [Date] = []
+        while hour < window.upperBound {
+            if calendar.component(.hour, from: hour) % 2 == 0,
+               hour.timeIntervalSince(window.lowerBound) >= margin,
+               window.upperBound.timeIntervalSince(hour) >= margin {
+                ticks.append(hour)
+            }
+            hour = hour.addingTimeInterval(3600)
+        }
+        return ticks
     }
 
     /// Two or three round values inside the y range (away from its edges) for the inside labels.

@@ -1484,18 +1484,32 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     // MARK: - UITableViewDelegate
 
+    private lazy var heroSizer = UIHostingController(rootView: HomeHeroView(model: homeModel))
+    private lazy var statsSizer = UIHostingController(rootView: HomeStatsView(model: homeModel))
+
+    /// Height of every portrait row except the chart, so the chart can fill the rest.
+    private func homeRowsHeight() -> CGFloat {
+        let fitting = CGSize(width: tableView.bounds.width, height: .greatestFiniteMagnitude)
+        var height = ceil(heroSizer.sizeThatFits(in: fitting).height) + ceil(statsSizer.sizeThatFits(in: fitting).height)
+        // Banner and status rows size themselves; allow a typical row for each.
+        if shouldShowBannerWarning { height += 64 }
+        if shouldShowStatus { height += 64 }
+        return height + 4
+    }
+
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         switch Section(rawValue: indexPath.section)! {
         case .charts:
-            // Compute the height of the HUD, defaulting to 70
-            // The old status HUD row is gone; the glucose card above the chart sizes itself.
-            let hudHeight: CGFloat = 0
             var availableSize = landscapeMode ? max(tableView.bounds.width, tableView.bounds.height) : tableView.bounds.height
-            availableSize -= (tableView.safeAreaInsets.top + tableView.safeAreaInsets.bottom + tableView.contentInset.top + hudHeight)
+            availableSize -= (tableView.safeAreaInsets.top + tableView.safeAreaInsets.bottom + tableView.contentInset.top)
 
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
-                return landscapeMode ? max(200, availableSize) : max(290, 0.42 * availableSize)
+                if landscapeMode {
+                    return max(200, availableSize)
+                }
+                // The chart takes whatever the glucose card, tiles, status rows and action bar leave.
+                return max(290, availableSize - tableView.contentInset.bottom - homeRowsHeight())
             case .stats:
                 return UITableView.automaticDimension
             }
