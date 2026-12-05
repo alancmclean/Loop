@@ -179,6 +179,8 @@ final class HomeViewModel: ObservableObject {
     var onInsulinTap: () -> Void = {}
     var onCarbsTap: () -> Void = {}
     var onHistoryDaysChange: () -> Void = {}
+    /// True while a finger is scrubbing the chart (the screen stops scrolling meanwhile).
+    var onScrubbingChange: (Bool) -> Void = { _ in }
 
     func format(_ value: Double) -> String {
         if unit == .milligramsPerDeciliter {
@@ -229,27 +231,45 @@ final class HomeViewModel: ObservableObject {
 
 // MARK: - History
 
+/// What past days looked like in one 10-minute slot: the median and the middle 80%.
+struct HomeHistoryBin: Equatable {
+    let date: Date
+    let low: Double
+    let median: Double
+    let high: Double
+}
+
 /// Past days shaped for the chart: one trace per continuous stretch of each day (moved onto
-/// today's clock, in 10-minute averages), the typical (median) day, and the middle-80% band
-/// used to size the y axis.
+/// today's clock, in 10-minute averages), per-slot spread (median and middle 80%), and the
+/// overall middle-80% band used to size the y axis.
 struct HomeHistory: Equatable {
     var days: Int
     var traces: [HomeHistoryTrace]
-    var median: [HomeChartPoint]
+    var bins: [HomeHistoryBin]
     var band: ClosedRange<Double>?
 
-    static let empty = HomeHistory(days: 0, traces: [], median: [], band: nil)
+    static let empty = HomeHistory(days: 0, traces: [], bins: [], band: nil)
 
-    private static let bin: TimeInterval = 10 * 60
+    /// The typical (median) day.
+    var median: [HomeChartPoint] { bins.map { HomeChartPoint(date: $0.date, value: $0.median) } }
+
+    /// The slot covering `date`, if enough past days had readings then.
+    func bin(near date: Date) -> HomeHistoryBin? {
+        guard let nearest = bins.min(by: { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }),
+              abs(nearest.date.timeIntervalSince(date)) <= HomeHistory.binLength / 2 + 1 else { return nil }
+        return nearest
+    }
+
+    static let binLength: TimeInterval = 10 * 60
 
     /// - Parameters:
     ///   - points: Past readings in mg/dL, sorted by date.
     ///   - convert: mg/dL to the display unit.
     static func build(points: [AOGlucosePoint], days: Int, window: ClosedRange<Date>,
                       calendar: Calendar = .current, convert: (Double) -> Double) -> HomeHistory {
-        guard !points.isEmpty, days > 0 else { return HomeHistory(days: days, traces: [], median: [], band: nil) }
+        guard !points.isEmpty, days > 0 else { return HomeHistory(days: days, traces: [], bins: [], band: nil) }
         let span = window.upperBound.timeIntervalSince(window.lowerBound)
-        let binCount = Int((span / bin).rounded(.up))
+        let binCount = Int((span / binLength).rounded(.up))
         var traces: [HomeHistoryTrace] = []
         var perBin = [[Double]](repeating: [], count: binCount)
         var all: [Double] = []
@@ -261,7 +281,7 @@ struct HomeHistory: Equatable {
             var counts = [Int](repeating: 0, count: binCount)
             var i = firstIndex(in: points, atOrAfter: start)
             while i < points.count, points[i].date < end {
-                let b = Int(points[i].date.timeIntervalSince(start) / bin)
+                let b = Int(points[i].date.timeIntervalSince(start) / binLength)
                 if b >= 0 && b < binCount {
                     sums[b] += points[i].mgdl
                     counts[b] += 1
@@ -282,7 +302,7 @@ struct HomeHistory: Equatable {
                     continue
                 }
                 let value = convert(sums[b] / Double(counts[b]))
-                segment.append(HomeChartPoint(date: window.lowerBound.addingTimeInterval((Double(b) + 0.5) * bin), value: value))
+                segment.append(HomeChartPoint(date: window.lowerBound.addingTimeInterval((Double(b) + 0.5) * binLength), value: value))
                 perBin[b].append(value)
                 all.append(value)
             }
@@ -290,12 +310,13 @@ struct HomeHistory: Equatable {
         }
 
         let minDays = max(3, days / 4)
-        let median: [HomeChartPoint] = perBin.enumerated().compactMap { b, values in
+        let bins: [HomeHistoryBin] = perBin.enumerated().compactMap { b, values in
             guard values.count >= minDays else { return nil }
-            return HomeChartPoint(date: window.lowerBound.addingTimeInterval((Double(b) + 0.5) * bin), value: percentile(values, 0.5))
+            return HomeHistoryBin(date: window.lowerBound.addingTimeInterval((Double(b) + 0.5) * binLength),
+                                  low: percentile(values, 0.1), median: percentile(values, 0.5), high: percentile(values, 0.9))
         }
         let band = all.count >= 20 ? percentile(all, 0.1)...percentile(all, 0.9) : nil
-        return HomeHistory(days: days, traces: traces, median: median, band: band)
+        return HomeHistory(days: days, traces: traces, bins: bins, band: band)
     }
 
     private static func firstIndex(in points: [AOGlucosePoint], atOrAfter date: Date) -> Int {
@@ -467,6 +488,27 @@ struct HomeHeroView: View {
 struct HomeGlucoseChartView: View {
     @ObservedObject var model: HomeViewModel
 
+    /// Where the finger is while scrubbing; nil otherwise.
+    @State private var scrubDate: Date?
+    @State private var scrubStartedAt: Date?
+
+    /// What the chart says at one moment: your reading (or Loop's prediction, ahead of now)
+    /// and what past days usually did then.
+    struct Readout: Equatable {
+        let date: Date
+        let value: Double?
+        let isPrediction: Bool
+        let usual: HomeHistoryBin?
+    }
+
+    private func readout(at date: Date, now: Date) -> Readout {
+        let source = date > now ? model.predicted : model.glucose
+        let nearest = source.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+        let hit = nearest.flatMap { abs($0.date.timeIntervalSince(date)) <= 8 * 60 ? $0 : nil }
+        let snapped = hit?.date ?? date
+        return Readout(date: snapped, value: hit?.value, isPrediction: date > now && hit != nil, usual: model.history.bin(near: snapped))
+    }
+
     /// Each past day is faint on its own; together they show the usual shape.
     private var historyOpacity: Double {
         switch model.history.days {
@@ -480,6 +522,7 @@ struct HomeGlucoseChartView: View {
         let window = model.chartWindow
         let now = Date()
         let latest = model.glucose.filter { window.contains($0.date) }.max { $0.date < $1.date }
+        let scrub = scrubDate.map { readout(at: $0, now: now) }
         VStack(alignment: .leading, spacing: 10) {
             Chart {
                 if let range = model.targetRange {
@@ -525,13 +568,32 @@ struct HomeGlucoseChartView: View {
                     }
                 }
 
-                if let latest = latest {
+                if let latest = latest, scrub == nil {
                     PointMark(x: .value("Time", latest.date), y: .value("Glucose", latest.value))
                         .foregroundStyle(HomeTheme.today.opacity(0.22))
                         .symbolSize(280)
                     PointMark(x: .value("Time", latest.date), y: .value("Glucose", latest.value))
                         .foregroundStyle(HomeTheme.today)
                         .symbolSize(70)
+                }
+
+                if let scrub = scrub {
+                    RuleMark(x: .value("Selected", scrub.date))
+                        .foregroundStyle(HomeTheme.ink.opacity(0.4))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                    if let usual = scrub.usual {
+                        PointMark(x: .value("Time", scrub.date), y: .value("Glucose", usual.median))
+                            .foregroundStyle(HomeTheme.historyMedian)
+                            .symbolSize(40)
+                    }
+                    if let value = scrub.value {
+                        PointMark(x: .value("Time", scrub.date), y: .value("Glucose", value))
+                            .foregroundStyle(HomeTheme.card)
+                            .symbolSize(200)
+                        PointMark(x: .value("Time", scrub.date), y: .value("Glucose", value))
+                            .foregroundStyle(scrub.isPrediction ? HomeTheme.prediction : HomeTheme.today)
+                            .symbolSize(90)
+                    }
                 }
             }
             .chartXScale(domain: window)
@@ -553,11 +615,30 @@ struct HomeGlucoseChartView: View {
                         .foregroundStyle(HomeTheme.muted)
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { model.onChartTap() }
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    let plot = proxy.plotFrame.map { geo[$0] } ?? geo.frame(in: .local)
+                    ZStack(alignment: .topLeading) {
+                        Rectangle()
+                            .fill(Color.clear)
+                            .contentShape(Rectangle())
+                            .gesture(scrubGesture(proxy: proxy, plot: plot, window: window))
+                        if let scrub = scrub, let x = proxy.position(forX: scrub.date) {
+                            let width: CGFloat = 156
+                            readoutBubble(scrub)
+                                .frame(width: width, alignment: .leading)
+                                .offset(x: min(max(plot.minX + x - width / 2, plot.minX), plot.maxX - width),
+                                        y: plot.minY + 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+            }
+            .sensoryFeedback(.selection, trigger: scrub?.date)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(String(format: NSLocalizedString("Glucose chart: today over the past %d days. Opens the prediction details.", comment: "Home chart accessibility label (1: number of days)"), model.historyDays))
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.onChartTap() }
 
             HStack(spacing: 14) {
                 legend(color: HomeTheme.today, height: 3, text: NSLocalizedString("Today", comment: "Home chart legend: today's line"))
@@ -574,6 +655,62 @@ struct HomeGlucoseChartView: View {
         .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(HomeTheme.card))
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
+    }
+
+    /// Touch and drag to scrub; a quick tap still opens the prediction details.
+    private func scrubGesture(proxy: ChartProxy, plot: CGRect, window: ClosedRange<Date>) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if scrubStartedAt == nil {
+                    scrubStartedAt = Date()
+                    model.onScrubbingChange(true)
+                }
+                let x = min(max(value.location.x - plot.minX, 0), plot.width)
+                if let date: Date = proxy.value(atX: x) {
+                    scrubDate = min(max(date, window.lowerBound), window.upperBound)
+                }
+            }
+            .onEnded { value in
+                let moved = hypot(value.translation.width, value.translation.height)
+                let quick = Date().timeIntervalSince(scrubStartedAt ?? .distantPast) < 0.3
+                scrubDate = nil
+                scrubStartedAt = nil
+                model.onScrubbingChange(false)
+                if moved < 8 && quick { model.onChartTap() }
+            }
+    }
+
+    private func readoutBubble(_ r: Readout) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(r.value.map(model.format) ?? "--")
+                    .homeStyle(.value)
+                    .foregroundColor(r.isPrediction ? HomeTheme.prediction : HomeTheme.ink)
+                Text(model.unitLabel)
+                    .homeStyle(.caption)
+                    .foregroundColor(HomeTheme.muted)
+            }
+            Text(r.isPrediction
+                 ? String(format: NSLocalizedString("Predicted · %@", comment: "Chart scrub readout: predicted value (1: time)"), r.date.formatted(date: .omitted, time: .shortened))
+                 : r.date.formatted(date: .omitted, time: .shortened))
+                .homeStyle(.caption)
+                .foregroundColor(HomeTheme.muted)
+            if let usual = r.usual {
+                Text(String(format: NSLocalizedString("Typical %@ · %@–%@", comment: "Chart scrub readout: past days' median and middle-80% range (1: median, 2: low, 3: high)"),
+                            model.format(usual.median), model.format(usual.low), model.format(usual.high)))
+                    .homeStyle(.caption)
+                    .foregroundColor(HomeTheme.historyMedian)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(HomeTheme.card)
+                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+        )
     }
 
     private func legend(color: Color, height: CGFloat, text: String) -> some View {

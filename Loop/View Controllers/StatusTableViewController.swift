@@ -848,7 +848,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
     private enum Section: Int, CaseIterable {
         case alertWarning
         case hero
-        case hud
         case status
         case charts
     }
@@ -898,6 +897,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
         homeModel.onHistoryDaysChange = { [weak self] in
             self?.refreshHomeHistory()
+        }
+        homeModel.onScrubbingChange = { [weak self] scrubbing in
+            self?.tableView.isScrollEnabled = !scrubbing
         }
     }
 
@@ -1054,9 +1056,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
         switch (hudWasVisible, hudIsVisible) {
         case (false, true):
-            tableView.insertRows(at: [IndexPath(row: 0, section: Section.hero.rawValue), IndexPath(row: 0, section: Section.hud.rawValue)], with: animated ? .top : .none)
+            tableView.insertRows(at: [IndexPath(row: 0, section: Section.hero.rawValue)], with: animated ? .top : .none)
         case (true, false):
-            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.hero.rawValue), IndexPath(row: 0, section: Section.hud.rawValue)], with: animated ? .top : .none)
+            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.hero.rawValue)], with: animated ? .top : .none)
         default:
             break
         }
@@ -1150,7 +1152,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch Section(rawValue: section)! {
         case .alertWarning:
             return shouldShowBannerWarning ? 1 : 0
-        case .hero, .hud:
+        case .hero:
             return shouldShowHUD ? 1 : 0
         case .charts:
             return ChartRow.allCases.count
@@ -1269,13 +1271,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
             cell.contentConfiguration = UIHostingConfiguration { [homeModel = self.homeModel] in HomeHeroView(model: homeModel) }.margins(.all, 0)
             cell.backgroundColor = .clear
             cell.selectionStyle = .none
-            return cell
-        case .hud:
-            let cell = tableView.dequeueReusableCell(withIdentifier: HUDViewTableViewCell.className, for: indexPath) as! HUDViewTableViewCell
-            hudView = cell.hudView
-            cell.backgroundColor = .clear
-            cell.contentView.backgroundColor = .clear
-
             return cell
         case .charts:
             let cell = tableView.dequeueReusableCell(withIdentifier: Self.homeCellIdentifier, for: indexPath)
@@ -1410,7 +1405,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch Section(rawValue: indexPath.section)! {
         case .charts:
             break
-        case .hero, .hud, .status, .alertWarning:
+        case .hero, .status, .alertWarning:
             break
         }
     }
@@ -1421,7 +1416,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch Section(rawValue: indexPath.section)! {
         case .charts:
             // Compute the height of the HUD, defaulting to 70
-            let hudHeight = ceil(hudView?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height ?? 74)
+            // The old status HUD row is gone; the glucose card above the chart sizes itself.
+            let hudHeight: CGFloat = 0
             var availableSize = landscapeMode ? max(tableView.bounds.width, tableView.bounds.height) : tableView.bounds.height
             availableSize -= (tableView.safeAreaInsets.top + tableView.safeAreaInsets.bottom + tableView.contentInset.top + hudHeight)
 
@@ -1431,7 +1427,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             case .stats:
                 return UITableView.automaticDimension
             }
-        case .hero, .hud, .status, .alertWarning:
+        case .hero, .status, .alertWarning:
             return UITableView.automaticDimension
         }
     }
@@ -1446,7 +1442,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 tableView.deselectRow(at: indexPath, animated: true)
                 presentUnmuteAlertConfirmation()
             }
-        case .hero, .hud:
+        case .hero:
             break
         case .status:
             switch StatusRow(rawValue: indexPath.row)! {
