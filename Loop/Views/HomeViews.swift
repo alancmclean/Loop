@@ -730,7 +730,7 @@ struct HomeGlucoseChartView: View {
                 Spacer(minLength: 4)
                 periodPicker
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 22)
 
             Chart {
                 if let range = model.targetRange {
@@ -774,7 +774,7 @@ struct HomeGlucoseChartView: View {
                             Text(model.format(value))
                                 .homeStyle(.caption)
                                 .foregroundColor(HomeTheme.muted)
-                                .padding(.leading, 12)
+                                .padding(.leading, 22)
                         }
                 }
 
@@ -817,7 +817,7 @@ struct HomeGlucoseChartView: View {
                     }
                     if let value = scrub.value {
                         PointMark(x: .value("Time", scrub.date), y: .value("Glucose", value))
-                            .foregroundStyle(HomeTheme.card)
+                            .foregroundStyle(HomeTheme.ground)
                             .symbolSize(200)
                         PointMark(x: .value("Time", scrub.date), y: .value("Glucose", value))
                             .foregroundStyle(scrub.isPrediction ? HomeTheme.prediction : HomeTheme.today)
@@ -867,13 +867,10 @@ struct HomeGlucoseChartView: View {
             .accessibilityAction { model.onChartTap() }
 
         }
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        // No card: the chart sits on the screen background and runs to both edges of the phone.
+        .padding(.top, 8)
+        .padding(.bottom, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(HomeTheme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
     }
 
     /// Press and hold, then drag, to scrub; a quick tap still opens the prediction details.
