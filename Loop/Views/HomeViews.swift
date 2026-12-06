@@ -269,8 +269,8 @@ final class HomeViewModel: ObservableObject {
         return w.lowerBound.addingTimeInterval(-pad)...w.upperBound.addingTimeInterval(pad)
     }
 
-    /// True when the chart has been moved so far that now is off screen.
-    var isNowHidden: Bool { start > 0 || start + span < 0 }
+    /// True when the chart has been scrolled back so far that now is off screen.
+    var isNowHidden: Bool { start + span < 0 }
 
     /// The default window (used for screenshots).
     static func chartWindow(now: Date = Date()) -> ClosedRange<Date> {
@@ -283,9 +283,11 @@ final class HomeViewModel: ObservableObject {
         now.addingTimeInterval(-maxPast)...now.addingTimeInterval(maxFuture)
     }
 
+    /// The chart can scroll back 24 h, but not forward past the live position (now in the
+    /// middle, or the whole prediction once zoomed out): beyond that there's nothing to see.
     func setViewport(start newStart: TimeInterval, span newSpan: TimeInterval) {
         let s = min(max(newSpan, Self.spanRange.lowerBound), Self.spanRange.upperBound)
-        let st = min(max(newStart, -Self.maxPast), Self.maxFuture - s)
+        let st = min(max(newStart, -Self.maxPast), -Self.defaultStart(for: s))
         if s != span { span = s }
         if st != start { start = st }
     }

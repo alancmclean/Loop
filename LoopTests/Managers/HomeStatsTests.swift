@@ -399,9 +399,12 @@ final class HomeStatsTests: XCTestCase {
         model.pan(byFraction: 10)         // far back: stops at 24 h ago
         XCTAssertEqual(model.start, -HomeViewModel.maxPast, accuracy: 1e-6)
         XCTAssertTrue(model.isNowHidden)
-        model.pan(byFraction: -10)        // far forward: stops at the end of the prediction
-        XCTAssertEqual(model.start + model.span, HomeViewModel.maxFuture, accuracy: 1e-6)
+        model.pan(byFraction: -10)        // far forward: stops at the live position, now in the middle
+        XCTAssertEqual(model.start, -3 * hour, accuracy: 1e-6)
         XCTAssertFalse(model.isNowHidden)
+        // Zoomed out to 20 h, the live position shows the whole 6 h prediction.
+        model.setViewport(start: 0, span: 20 * hour)
+        XCTAssertEqual(model.start + model.span, HomeViewModel.maxFuture, accuracy: 1e-6)
     }
 
     func testShowNowCentresOrShowsWholePrediction() {
