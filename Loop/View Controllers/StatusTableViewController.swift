@@ -376,7 +376,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
     // custom-view items can't be tapped.
 
     private lazy var carbsPill = makePill(title: NSLocalizedString("Carbs", comment: "Home action button: add carbs"),
-                                          background: HomeTheme.coralUI, foreground: .white) { [weak self] in
+                                          background: HomeTheme.carbsUI, foreground: .white) { [weak self] in
         self?.userTappedAddCarbs()
     }
     private lazy var bolusPill = makePill(title: NSLocalizedString("Bolus", comment: "Home action button: bolus"),
@@ -434,12 +434,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
         return button
     }
 
+    /// Icon-only buttons with no fill; the 50-point square stays as the tap area.
     private func makeCircle(systemImage: String, label: String, action: (() -> Void)?) -> UIButton {
-        var config = UIButton.Configuration.filled()
-        config.image = UIImage(systemName: systemImage, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
-        config.baseBackgroundColor = HomeTheme.cardUI
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: systemImage, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))
         config.baseForegroundColor = HomeTheme.inkUI
-        config.cornerStyle = .capsule
         let button: UIButton
         if let action = action {
             button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
@@ -994,9 +993,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
         homeModel.onCarbsTap = { [weak self] in
             self?.performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: nil)
-        }
-        homeModel.onHistoryDaysChange = { [weak self] in
-            self?.refreshHomeHistory()
         }
         homeModel.onCancelBolus = { [weak self] in
             self?.cancelBolus()

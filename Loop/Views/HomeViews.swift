@@ -23,6 +23,8 @@ enum HomeTheme {
     static let cardUI = dynamic(0xFFFFFF, 0x1A1D26)
     static let inkUI = dynamic(0x12141C, 0xF4F6FB)
     static let coralUI = UIColor(hex: 0xF0533A)
+    /// The Carbs button: deep enough for white text in both appearances.
+    static let carbsUI = UIColor(hex: 0x0B9B72)
 
     static let ground = Color(uiColor: groundUI)
     static let card = Color(uiColor: cardUI)
@@ -43,6 +45,8 @@ enum HomeTheme {
     static let history = Color(uiColor: dynamic(0x8A93A8, 0x8C95AB))
     /// The typical (median) day across the chosen period.
     static let historyMedian = Color(uiColor: dynamic(0x6B7489, 0xA9B1C4))
+    /// Lines between rows of the stats table.
+    static let separator = Color(uiColor: dynamic(0xE3E6EE, 0x2A2E3A))
 }
 
 private extension UIColor {
@@ -74,7 +78,9 @@ enum HomeType {
     enum Style {
         case display      // the big glucose number
         case trend        // the trend arrow next to it
-        case value        // tile values
+        case value        // larger values (bolus panel)
+        case rowTitle     // stats table: the name of each row
+        case rowValue     // stats table: its value
         case button       // action bar pills
         case body         // secondary lines
         case label        // chips, tile titles, legend
@@ -86,6 +92,7 @@ enum HomeType {
         case .display: return 76
         case .trend: return 40
         case .value: return 22
+        case .rowTitle, .rowValue: return 17
         case .button: return 17
         case .body: return 15
         case .label: return 13
@@ -97,7 +104,8 @@ enum HomeType {
         switch style {
         case .display: return .semibold
         case .trend: return .medium
-        case .value, .button: return .semibold
+        case .value, .button, .rowValue: return .semibold
+        case .rowTitle: return .regular
         case .body: return .regular
         case .label, .caption: return .medium
         }
@@ -109,12 +117,18 @@ enum HomeType {
         case .display: return -2.2
         case .value: return -0.4
         case .button: return -0.2
-        case .trend, .body, .label, .caption: return 0
+        case .rowValue: return -0.2
+        case .trend, .body, .label, .caption, .rowTitle: return 0
         }
     }
 
+    /// The glucose number uses SF Pro Rounded; everything else SF Pro.
+    static func design(_ style: Style) -> Font.Design {
+        style == .display ? .rounded : .default
+    }
+
     static func font(_ style: Style) -> Font {
-        .system(size: size(style), weight: weight(style))
+        .system(size: size(style), weight: weight(style), design: design(style))
     }
 
     static func uiFont(_ style: Style) -> UIFont {
@@ -125,7 +139,11 @@ enum HomeType {
         case .bold: w = .bold
         default: w = .regular
         }
-        return .systemFont(ofSize: size(style), weight: w)
+        let font = UIFont.systemFont(ofSize: size(style), weight: w)
+        if design(style) == .rounded, let rounded = font.fontDescriptor.withDesign(.rounded) {
+            return UIFont(descriptor: rounded, size: size(style))
+        }
+        return font
     }
 }
 
@@ -150,8 +168,8 @@ struct HomeHistoryTrace: Identifiable, Equatable {
 }
 
 final class HomeViewModel: ObservableObject {
+    /// Choices on the insulin history screen.
     static let historyDayOptions = [30, 60, 90]
-    private static let historyDaysKey = "com.loopkit.Loop.Home.historyDays"
 
     // Glucose card
     @Published var currentGlucose: Double?
@@ -168,16 +186,9 @@ final class HomeViewModel: ObservableObject {
     @Published var predicted: [HomeChartPoint] = []
     @Published var targetRange: ClosedRange<Double>?
     @Published var history = HomeHistory.empty
-    @Published var historyDays: Int = {
-        let saved = UserDefaults.standard.integer(forKey: HomeViewModel.historyDaysKey)
-        return HomeViewModel.historyDayOptions.contains(saved) ? saved : 30
-    }() {
-        didSet {
-            guard historyDays != oldValue else { return }
-            UserDefaults.standard.set(historyDays, forKey: Self.historyDaysKey)
-            onHistoryDaysChange()
-        }
-    }
+    /// How many past days the chart's typical bands summarise.
+    static let historyDays = 30
+    var historyDays: Int { Self.historyDays }
 
     // Tiles
     @Published var insulinOnBoard: String?
@@ -193,7 +204,6 @@ final class HomeViewModel: ObservableObject {
     var onChartTap: () -> Void = {}
     var onInsulinTap: () -> Void = {}
     var onCarbsTap: () -> Void = {}
-    var onHistoryDaysChange: () -> Void = {}
     var onCancelBolus: () -> Void = {}
     var onResumeInsulin: () -> Void = {}
     /// True while a finger is scrubbing the chart (the screen stops scrolling meanwhile).
@@ -275,7 +285,7 @@ final class HomeViewModel: ObservableObject {
         now.addingTimeInterval(-maxPast)...now.addingTimeInterval(maxFuture)
     }
 
-    private func setViewport(start newStart: TimeInterval, span newSpan: TimeInterval) {
+    func setViewport(start newStart: TimeInterval, span newSpan: TimeInterval) {
         let s = min(max(newSpan, Self.spanRange.lowerBound), Self.spanRange.upperBound)
         let st = min(max(newStart, -Self.maxPast), Self.maxFuture - s)
         if s != span { span = s }
@@ -466,14 +476,14 @@ struct HomeHistory: Equatable {
     }
 }
 
-/// Reads past glucose from Apple Health (Loop only keeps 7 days on the phone) and caches the
-/// longest period once per day, so switching between 30, 60 and 90 days is instant.
+/// Reads past glucose from Apple Health (Loop only keeps 7 days on the phone) and caches it
+/// once per day.
 final class HomeGlucoseHistoryLoader {
     private let reader: AOHealthHistoryReader
     private var cache: (dayStart: Date, points: [AOGlucosePoint])?
     private var fetching = false
     private var pending: (() -> Void)?
-    private let maxDays = HomeViewModel.historyDayOptions.max() ?? 90
+    private let maxDays = HomeViewModel.historyDays
     private let queue = DispatchQueue(label: "com.loopkit.Loop.HomeHistory", qos: .userInitiated)
 
     init(healthStore: HKHealthStore) {
@@ -547,19 +557,30 @@ final class HomeInsulinHistoryLoader {
             fetch(dayStart: dayStart)
             return
         }
+        completion(Self.sameTimeTotals(doses: cache.doses, now: now, days: Self.days, calendar: calendar))
+    }
+
+    /// Each of the `days` days before `now`'s day: insulin from midnight up to the same clock time
+    /// as `now`. Doses are spread evenly over their duration, so basal running across the cutoff
+    /// (or across midnight) counts only the part inside the day's window. Days with nothing are 0.
+    static func sameTimeTotals(doses: [AOInsulinDose], now: Date, days: Int, calendar: Calendar = .current) -> [Double] {
+        let dayStart = calendar.startOfDay(for: now)
+        let clock = calendar.dateComponents([.hour, .minute, .second], from: now)
         let elapsed = now.timeIntervalSince(dayStart)
-        let totals: [Double] = (1...Self.days).compactMap { k -> Double? in
+        return (1...max(days, 1)).compactMap { k -> Double? in
             guard let start = calendar.date(byAdding: .day, value: -k, to: dayStart) else { return nil }
-            let end = start.addingTimeInterval(elapsed)
-            return cache.doses.reduce(0.0) { (sum: Double, dose: AOInsulinDose) -> Double in
-                // Spread each dose evenly over its duration and count only the part before `end`.
-                let overlap = min(dose.end, end).timeIntervalSince(max(dose.start, start))
-                guard overlap > 0 || (dose.end == dose.start && dose.start >= start && dose.start < end) else { return sum }
+            // Same clock time, not the same seconds since midnight: they differ on clock-change days.
+            let end = calendar.date(bySettingHour: clock.hour ?? 0, minute: clock.minute ?? 0, second: clock.second ?? 0, of: start)
+                ?? start.addingTimeInterval(elapsed)
+            return doses.reduce(0.0) { (sum: Double, dose: AOInsulinDose) -> Double in
                 let duration = dose.end.timeIntervalSince(dose.start)
-                return sum + (duration > 0 ? dose.units * overlap / duration : dose.units)
+                if duration <= 0 {
+                    return dose.start >= start && dose.start < end ? sum + dose.units : sum
+                }
+                let overlap = min(dose.end, end).timeIntervalSince(max(dose.start, start))
+                return overlap > 0 ? sum + dose.units * overlap / duration : sum
             }
         }
-        completion(totals)
     }
 
     private func fetch(dayStart: Date) {
@@ -850,8 +871,7 @@ struct HomeGlucoseChartView: View {
             HStack(spacing: 14) {
                 legend(color: HomeTheme.today, height: 3, text: NSLocalizedString("Today", comment: "Home chart legend: today's line"))
                 typicalLegend
-                Spacer(minLength: 4)
-                periodPicker
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, HomeLayout.edge)
 
@@ -1207,29 +1227,6 @@ struct HomeGlucoseChartView: View {
         }
         .accessibilityElement(children: .combine)
     }
-
-    private var periodPicker: some View {
-        HStack(spacing: 2) {
-            ForEach(HomeViewModel.historyDayOptions, id: \.self) { days in
-                let selected = model.historyDays == days
-                Button {
-                    model.historyDays = days
-                } label: {
-                    Text(String(format: NSLocalizedString("%dd", comment: "Home chart period option, short (1: days)"), days))
-                        .homeStyle(.label)
-                        .foregroundColor(selected ? HomeTheme.card : HomeTheme.muted)
-                        .frame(width: 42, height: 28)
-                        .background(Capsule().fill(selected ? HomeTheme.ink : Color.clear))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(format: NSLocalizedString("Past %d days", comment: "Home chart period option, spoken (1: days)"), days))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .background(Capsule().fill(HomeTheme.chipNeutral))
-    }
 }
 
 // MARK: - Chart gestures
@@ -1382,19 +1379,18 @@ struct HomeStatsView: View {
     @ObservedObject var model: HomeViewModel
 
     var body: some View {
-        Grid(horizontalSpacing: 10, verticalSpacing: 10) {
-            GridRow {
-                tile(NSLocalizedString("Insulin today", comment: "Home tile title: total insulin delivered since midnight"), model.insulinToday,
-                     accessory: AnyView(insulinComparisonBadge), action: model.onInsulinTap)
-                tile(NSLocalizedString("Insulin active", comment: "Home tile title"), model.insulinOnBoard, action: model.onInsulinTap)
-            }
-            GridRow {
-                tile(NSLocalizedString("Carbs active", comment: "Home tile title"), model.carbsOnBoard, action: model.onCarbsTap)
-                tile(NSLocalizedString("Basal now", comment: "Home tile title"), model.basalRate, action: model.onInsulinTap)
-            }
+        // A plain table: one row per stat, hairlines between rows, no header.
+        VStack(spacing: 0) {
+            HomeStatRow(title: NSLocalizedString("Insulin today", comment: "Home stats row: total insulin delivered since midnight"), value: model.insulinToday,
+                        accessory: AnyView(insulinComparisonBadge), action: model.onInsulinTap)
+            divider
+            HomeStatRow(title: NSLocalizedString("Insulin active", comment: "Home stats row"), value: model.insulinOnBoard, action: model.onInsulinTap)
+            divider
+            HomeStatRow(title: NSLocalizedString("Carbs active", comment: "Home stats row"), value: model.carbsOnBoard, action: model.onCarbsTap)
+            divider
+            HomeStatRow(title: NSLocalizedString("Basal now", comment: "Home stats row"), value: model.basalRate, action: model.onInsulinTap)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
     }
 
     /// Today's insulin so far against a typical day by this time.
@@ -1424,12 +1420,15 @@ struct HomeStatsView: View {
         }
     }
 
-    private func tile(_ title: String, _ value: String?, accessory: AnyView? = nil, action: @escaping () -> Void) -> some View {
-        HomeTile(title: title, value: value, accessory: accessory, action: action)
+    private var divider: some View {
+        Rectangle()
+            .fill(HomeTheme.separator)
+            .frame(height: 1 / UIScreen.main.scale)
+            .padding(.leading, HomeLayout.edge)
     }
 }
 
-/// A stat tile: title (with an optional badge on the same line) over a value.
+/// A stat tile (insulin history screen): title, with an optional badge on the same line, over a value.
 struct HomeTile: View {
     let title: String
     let value: String?
@@ -1464,5 +1463,46 @@ struct HomeTile: View {
         }
         .buttonStyle(.plain)
         .disabled(action == nil)
+    }
+}
+
+/// One row of the stats table: name on the left; badge, value and a chevron on the right.
+struct HomeStatRow: View {
+    let title: String
+    let value: String?
+    var accessory: AnyView? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        Button(action: { action?() }) {
+            HStack(spacing: 10) {
+                Text(title)
+                    .homeStyle(.rowTitle)
+                    .foregroundColor(HomeTheme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
+                if let accessory = accessory {
+                    accessory
+                }
+                Text(value ?? "--")
+                    .homeStyle(.rowValue)
+                    .foregroundColor(HomeTheme.ink)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if action != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(HomeTheme.muted.opacity(0.6))
+                }
+            }
+            .padding(.horizontal, HomeLayout.edge)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(action == nil)
+        .accessibilityElement(children: .combine)
     }
 }

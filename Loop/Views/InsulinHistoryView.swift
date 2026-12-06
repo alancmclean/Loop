@@ -46,6 +46,11 @@ struct InsulinHistorySummary: Equatable {
 
     static let binLength: TimeInterval = 10 * 60
 
+    /// Past days with data whose total was at or under `goal`.
+    func daysAtOrUnder(_ goal: Double) -> Int {
+        dayTotals.filter { $0 <= goal }.count
+    }
+
     struct Dose {
         let start: Date
         let end: Date
@@ -496,7 +501,7 @@ struct InsulinHistoryView: View {
         let units: (Double?) -> String? = { $0.map { model.format($0) + " U" } }
         let underGoal: String? = {
             guard let s = s, let goal = goalValue, !s.dayTotals.isEmpty else { return nil }
-            let count = s.dayTotals.filter { $0 <= goal }.count
+            let count = s.daysAtOrUnder(goal)
             return String(format: NSLocalizedString("%1$d of %2$d", comment: "Insulin tile: days under goal (1: count, 2: days with data)"), count, s.dayTotals.count)
         }()
         return Grid(horizontalSpacing: 10, verticalSpacing: 10) {
