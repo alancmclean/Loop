@@ -314,7 +314,8 @@ final class InsulinHistorySummaryTests: XCTestCase {
         var past = [InsulinHistorySummary.Dose(start: date(2026, 12, 4, 23), end: date(2026, 12, 5, 1), units: 2)]
         past += [day(1, 9), day(2, 9)]
         let s = InsulinHistorySummary.build(past: past, today: [], days: 2, now: now, calendar: calendar)
-        XCTAssertEqual(s.dayTotals.sorted(), [10, 10])
+        XCTAssertEqual(s.dayTotals.count, 2)
+        for total in s.dayTotals { XCTAssertEqual(total, 10, accuracy: 1e-9) }
     }
 
     func testProjectionAddsMedianOfWhatPastDaysAddedFromNow() throws {
