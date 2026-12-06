@@ -43,7 +43,7 @@ enum HomeTheme {
     static let today = Color(uiColor: dynamic(0x1F5BFF, 0x5F9BFF))
     /// Past days: light but still legible against the card and the target band.
     static let history = Color(uiColor: dynamic(0x8A93A8, 0x8C95AB))
-    /// The typical (median) day across the chosen period.
+    /// What usually happens next (the middle path from moments like now).
     static let historyMedian = Color(uiColor: dynamic(0x6B7489, 0xA9B1C4))
     /// Lines between rows of the stats table.
     static let separator = Color(uiColor: dynamic(0xE3E6EE, 0x2A2E3A))
@@ -185,10 +185,8 @@ final class HomeViewModel: ObservableObject {
     @Published var glucose: [HomeChartPoint] = []
     @Published var predicted: [HomeChartPoint] = []
     @Published var targetRange: ClosedRange<Double>?
-    @Published var history = HomeHistory.empty
-    /// How many past days the chart's typical bands summarise.
-    static let historyDays = 30
-    var historyDays: Int { Self.historyDays }
+    /// What usually happened next from moments like now; nil until enough have matched.
+    @Published var outcome: HomeOutcome?
 
     // Tiles
     @Published var insulinOnBoard: String?
@@ -320,7 +318,7 @@ final class HomeViewModel: ObservableObject {
     var yDomain: ClosedRange<Double> {
         let mgdl = unit == .milligramsPerDeciliter
         let window = chartWindow
-        let visibleBins = history.bins.filter { window.contains($0.date) }
+        let visibleBins = (outcome?.bins ?? []).filter { window.contains($0.date) }
         let values = (glucose + predicted).filter { window.contains($0.date) }.map(\.value)
             + visibleBins.map(\.low) + visibleBins.map(\.high)
             + [targetRange?.lowerBound, targetRange?.upperBound].compactMap { $0 }
@@ -384,10 +382,9 @@ struct HomeLastBolus: Equatable {
     let date: Date
 }
 
-// MARK: - History
+// MARK: - Usually next
 
-/// What past days looked like in one 10-minute slot: the median, the middle half and the
-/// middle 80% of readings.
+/// One step of a band: the median, the middle half and the middle 80%.
 struct HomeHistoryBin: Equatable {
     let date: Date
     let low: Double      // 10th percentile
@@ -397,134 +394,224 @@ struct HomeHistoryBin: Equatable {
     let high: Double     // 90th percentile
 }
 
-/// Past days on today's clock, summarised per 10-minute slot (median, middle half, middle 80%),
-/// plus the range those bands cover, used to size the y axis.
-struct HomeHistory: Equatable {
-    var days: Int
+/// What usually happened next, the last times you were where you are now: past moments at a
+/// similar glucose, moving in a similar direction, and the next few hours after each. Those
+/// hours include whatever you did then (treating a low, a correction), so the line shows how
+/// you usually respond, e.g. a low that's usually followed by a rebound high.
+struct HomeOutcome: Equatable {
+    /// Where now is: the latest reading and how fast it's changing.
+    struct Situation: Equatable {
+        let date: Date
+        let mgdl: Double
+        /// mg/dL per minute, over about the last 15 minutes.
+        let rate: Double
+    }
+
+    /// The direction the middle path takes, if it moves enough to matter.
+    enum Tendency: Equatable {
+        case rises(to: Double, after: TimeInterval)
+        case falls(to: Double, after: TimeInterval)
+        case steady
+    }
+
+    /// From now, every `step`, in display units. Each past path is shifted to start at now's value.
     var bins: [HomeHistoryBin]
-    var band: ClosedRange<Double>?
+    /// How many separate past moments matched.
+    var episodes: Int
+    var tendency: Tendency
 
-    static let empty = HomeHistory(days: 0, bins: [], band: nil)
-    static let binLength: TimeInterval = 10 * 60
+    static let step: TimeInterval = 10 * 60
+    static let horizon: TimeInterval = 3 * 3600
+    static let minEpisodes = 6
+    /// Similar level: within 8 mg/dL or 8%, whichever is wider. Similar direction: within
+    /// 0.5 mg/dL per minute (a trend arrow step is 1). Widened up to twice if too few match.
+    static let levelTolerance = (mgdl: 8.0, fraction: 0.08)
+    static let rateTolerance = 0.5
+    static let widening = [1.0, 1.5, 2.0]
+    /// Past moments closer together than this are one episode, so a long stretch at the same
+    /// level doesn't count many times.
+    static let episodeGap: TimeInterval = 45 * 60
+    /// The middle path has to move at least this much (mg/dL) to be called a rise or fall.
+    static let meaningfulChange = 15.0
 
-    /// The slot covering `date`, if enough past days had readings then.
+    /// The band step covering `date`, if there is one.
     func bin(near date: Date) -> HomeHistoryBin? {
         guard let nearest = bins.min(by: { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }),
-              abs(nearest.date.timeIntervalSince(date)) <= HomeHistory.binLength / 2 + 1 else { return nil }
+              abs(nearest.date.timeIntervalSince(date)) <= HomeOutcome.step / 2 + 1 else { return nil }
         return nearest
     }
 
-    /// - Parameters:
-    ///   - points: Past readings in mg/dL, sorted by date.
-    ///   - convert: mg/dL to the display unit.
-    static func build(points: [AOGlucosePoint], days: Int, window: ClosedRange<Date>,
-                      calendar: Calendar = .current, convert: (Double) -> Double) -> HomeHistory {
-        guard !points.isEmpty, days > 0 else { return HomeHistory(days: days, bins: [], band: nil) }
-        let span = window.upperBound.timeIntervalSince(window.lowerBound)
-        let binCount = Int((span / binLength).rounded(.up))
-        // One value per day per slot (that day's average), so a day with more readings doesn't count more.
-        var perBin = [[Double]](repeating: [], count: binCount)
-
-        for k in 1...days {
-            guard let start = calendar.date(byAdding: .day, value: -k, to: window.lowerBound) else { continue }
-            let end = start.addingTimeInterval(span)
-            var sums = [Double](repeating: 0, count: binCount)
-            var counts = [Int](repeating: 0, count: binCount)
-            var i = firstIndex(in: points, atOrAfter: start)
-            while i < points.count, points[i].date < end {
-                let b = Int(points[i].date.timeIntervalSince(start) / binLength)
-                if b >= 0 && b < binCount {
-                    sums[b] += points[i].mgdl
-                    counts[b] += 1
-                }
-                i += 1
-            }
-            for b in 0..<binCount where counts[b] > 0 {
-                perBin[b].append(convert(sums[b] / Double(counts[b])))
-            }
-        }
-
-        let minDays = max(3, days / 4)
-        let bins: [HomeHistoryBin] = perBin.enumerated().compactMap { b, values in
-            guard values.count >= minDays else { return nil }
-            let sorted = values.sorted()
-            return HomeHistoryBin(date: window.lowerBound.addingTimeInterval((Double(b) + 0.5) * binLength),
-                                  low: percentile(sorted, 0.1),
-                                  lowerQuartile: percentile(sorted, 0.25),
-                                  median: percentile(sorted, 0.5),
-                                  upperQuartile: percentile(sorted, 0.75),
-                                  high: percentile(sorted, 0.9))
-        }
-        let band: ClosedRange<Double>? = bins.isEmpty ? nil : bins.map(\.low).min()!...bins.map(\.high).max()!
-        return HomeHistory(days: days, bins: bins, band: band)
+    /// Now's level and rate from today's readings (mg/dL, sorted by date): the latest reading,
+    /// against the one nearest 15 minutes before it.
+    static func situation(from recent: [AOGlucosePoint]) -> Situation? {
+        guard let last = recent.last, let rate = rate(at: recent.count - 1, in: recent) else { return nil }
+        return Situation(date: last.date, mgdl: last.mgdl, rate: rate)
     }
 
-    private static func firstIndex(in points: [AOGlucosePoint], atOrAfter date: Date) -> Int {
+    /// mg/dL per minute at `points[index]`, from the reading 10–20 minutes before it (nearest 15).
+    static func rate(at index: Int, in points: [AOGlucosePoint]) -> Double? {
+        let p = points[index]
+        let target = p.date.addingTimeInterval(-15 * 60)
+        var best: AOGlucosePoint?
+        var j = index - 1
+        while j >= 0 {
+            let q = points[j]
+            let ago = p.date.timeIntervalSince(q.date)
+            if ago > 20 * 60 { break }
+            if ago >= 10 * 60, best == nil || abs(q.date.timeIntervalSince(target)) < abs(best!.date.timeIntervalSince(target)) {
+                best = q
+            }
+            j -= 1
+        }
+        guard let before = best else { return nil }
+        return (p.mgdl - before.mgdl) / (p.date.timeIntervalSince(before.date) / 60)
+    }
+
+    /// Glucose at `date`, interpolated between readings up to 15 minutes apart.
+    static func value(at date: Date, in points: [AOGlucosePoint]) -> Double? {
         var lo = 0, hi = points.count
         while lo < hi {
             let mid = (lo + hi) / 2
             if points[mid].date < date { lo = mid + 1 } else { hi = mid }
         }
-        return lo
+        if lo < points.count, points[lo].date == date { return points[lo].mgdl }
+        guard lo > 0, lo < points.count else { return nil }
+        let a = points[lo - 1], b = points[lo]
+        let gap = b.date.timeIntervalSince(a.date)
+        guard gap > 0, gap <= 15 * 60 else { return nil }
+        return a.mgdl + (b.mgdl - a.mgdl) * date.timeIntervalSince(a.date) / gap
+    }
+
+    /// - Parameters:
+    ///   - points: Past readings in mg/dL, sorted by date, all at least `horizon` before now
+    ///     (so every match has had time to play out).
+    ///   - convert: mg/dL to the display unit (must be linear: it's applied to values, not differences).
+    static func build(points: [AOGlucosePoint], situation now: Situation, convert: (Double) -> Double) -> HomeOutcome? {
+        guard points.count > 3 else { return nil }
+        let rates: [Double?] = points.indices.map { rate(at: $0, in: points) }
+
+        var episodes: [(index: Int, score: Double)] = []
+        for factor in widening {
+            let levelTol = max(levelTolerance.mgdl, levelTolerance.fraction * now.mgdl) * factor
+            let rateTol = rateTolerance * factor
+            episodes = []
+            var group: (index: Int, score: Double, last: Date)?
+            for (i, p) in points.enumerated() {
+                guard let r = rates[i] else { continue }
+                let dLevel = abs(p.mgdl - now.mgdl), dRate = abs(r - now.rate)
+                guard dLevel <= levelTol, dRate <= rateTol else { continue }
+                let score = dLevel / levelTol + dRate / rateTol
+                if let g = group, p.date.timeIntervalSince(g.last) <= episodeGap {
+                    group = score < g.score ? (i, score, p.date) : (g.index, g.score, p.date)
+                } else {
+                    if let g = group { episodes.append((g.index, g.score)) }
+                    group = (i, score, p.date)
+                }
+            }
+            if let g = group { episodes.append((g.index, g.score)) }
+            if episodes.count >= minEpisodes { break }
+        }
+        guard episodes.count >= minEpisodes else { return nil }
+
+        // Each episode's path, as changes from where it started, laid onto now's value.
+        let stepCount = Int(horizon / step)
+        let needed = max(minEpisodes - 2, Int((Double(episodes.count) * 0.6).rounded(.up)))
+        var medians: [Double] = []
+        var bins: [HomeHistoryBin] = []
+        for k in 0...stepCount {
+            let offset = Double(k) * step
+            let values: [Double] = episodes.compactMap { e in
+                let start = points[e.index]
+                guard let v = value(at: start.date.addingTimeInterval(offset), in: points) else { return nil }
+                return now.mgdl + (v - start.mgdl)
+            }
+            guard values.count >= needed else { break }   // stop where too few paths have data
+            let sorted = values.sorted()
+            let median = percentile(sorted, 0.5)
+            medians.append(median)
+            bins.append(HomeHistoryBin(date: now.date.addingTimeInterval(offset),
+                                       low: convert(percentile(sorted, 0.1)),
+                                       lowerQuartile: convert(percentile(sorted, 0.25)),
+                                       median: convert(median),
+                                       upperQuartile: convert(percentile(sorted, 0.75)),
+                                       high: convert(percentile(sorted, 0.9))))
+        }
+        guard bins.count >= 4 else { return nil }
+
+        var tendency = Tendency.steady
+        if let hi = medians.indices.max(by: { medians[$0] < medians[$1] }),
+           let lo = medians.indices.min(by: { medians[$0] < medians[$1] }) {
+            let rise = medians[hi] - now.mgdl, fall = now.mgdl - medians[lo]
+            if max(rise, fall) >= meaningfulChange {
+                tendency = rise >= fall
+                    ? .rises(to: convert(medians[hi]), after: Double(hi) * step)
+                    : .falls(to: convert(medians[lo]), after: Double(lo) * step)
+            }
+        }
+        return HomeOutcome(bins: bins, episodes: episodes.count, tendency: tendency)
     }
 
     /// `sorted` must be sorted ascending and non-empty.
-    private static func percentile(_ sorted: [Double], _ p: Double) -> Double {
+    static func percentile(_ sorted: [Double], _ p: Double) -> Double {
         let pos = p * Double(sorted.count - 1)
         let lower = Int(pos.rounded(.down)), upper = Int(pos.rounded(.up))
         return sorted[lower] + (sorted[upper] - sorted[lower]) * (pos - Double(lower))
     }
 }
 
-/// Reads past glucose from Apple Health (Loop only keeps 7 days on the phone) and caches it
-/// once per day.
+/// Reads past glucose from Apple Health (Loop only keeps 7 days on the phone), caches it once
+/// per day, and finds what usually happened next from moments like now.
 final class HomeGlucoseHistoryLoader {
     private let reader: AOHealthHistoryReader
     private var cache: (dayStart: Date, points: [AOGlucosePoint])?
     private var fetching = false
     private var pending: (() -> Void)?
-    private let maxDays = HomeViewModel.historyDays
+    /// More days means more similar moments to learn from, especially for lows and highs.
+    static let days = 90
     private let queue = DispatchQueue(label: "com.loopkit.Loop.HomeHistory", qos: .userInitiated)
 
     init(healthStore: HKHealthStore) {
         reader = AOHealthHistoryReader(healthStore: healthStore)
     }
 
+    /// - Parameter recent: Today's readings in mg/dL, sorted; the last one is now.
     /// Calls back on the main queue. Cheap after the first read of the day; safe to call on every refresh.
-    func load(days: Int, unit: HKUnit, completion: @escaping (Int, HomeHistory) -> Void) {
+    func outcome(recent: [AOGlucosePoint], unit: HKUnit, completion: @escaping (HomeOutcome?) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
-        let calendar = Calendar.current
-        let dayStart = calendar.startOfDay(for: Date())
-
+        let dayStart = Calendar.current.startOfDay(for: Date())
         guard let cache = cache, cache.dayStart == dayStart else {
-            pending = { [weak self] in self?.load(days: days, unit: unit, completion: completion) }
+            pending = { [weak self] in self?.outcome(recent: recent, unit: unit, completion: completion) }
             fetch(dayStart: dayStart)
             return
         }
-
-        let points = cache.points
-        let window = HomeViewModel.dataRange()
+        guard let situation = HomeOutcome.situation(from: recent) else {
+            completion(nil)
+            return
+        }
+        // Today's earlier readings count too, once they're old enough to have played out.
+        let cutoff = situation.date.addingTimeInterval(-HomeOutcome.horizon)
+        let points = cache.points + recent.filter { $0.date > dayStart && $0.date <= cutoff }
         queue.async {
-            let history = HomeHistory.build(points: points, days: days, window: window, calendar: calendar) { mgdl in
+            let outcome = HomeOutcome.build(points: points, situation: situation) { mgdl in
                 unit == .milligramsPerDeciliter ? mgdl : HKQuantity(unit: .milligramsPerDeciliter, doubleValue: mgdl).doubleValue(for: unit)
             }
-            DispatchQueue.main.async { completion(days, history) }
+            DispatchQueue.main.async { completion(outcome) }
         }
     }
 
     private func fetch(dayStart: Date) {
         guard !fetching else { return }
         fetching = true
-        let start = Calendar.current.date(byAdding: .day, value: -(maxDays + 1), to: dayStart) ?? dayStart
+        let start = Calendar.current.date(byAdding: .day, value: -(Self.days + 1), to: dayStart) ?? dayStart
         let reader = self.reader
         Task {
-            // Up to the start of today: today's line comes from Loop's own store.
+            // Up to the start of today: today's readings come from Loop's own store.
             let points = try? await reader.glucose(start: start, end: dayStart)
             DispatchQueue.main.async {
                 self.fetching = false
                 // A failed read (Health is unreadable while the phone is locked) is retried on the next refresh.
                 guard let points = points else { return }
-                self.cache = (dayStart, points)
+                self.cache = (dayStart, points.sorted { $0.date < $1.date })
                 let next = self.pending
                 self.pending = nil
                 next?()
@@ -828,10 +915,10 @@ struct HomeBolusPanel: View {
 struct HomeGlucoseChartView: View {
     @ObservedObject var model: HomeViewModel
 
-    /// Past-day bands stay quiet so today's line reads first. The inner band sits on the
-    /// outer one, so the middle half shows at roughly double this.
-    static let outerBandOpacity = 0.05
-    static let innerBandOpacity = 0.05
+    /// The "usually next" bands stay quiet so today's line reads first. The inner band sits on
+    /// the outer one, so the middle half shows at roughly double this.
+    static let outerBandOpacity = 0.07
+    static let innerBandOpacity = 0.07
 
     /// Where the finger is while scrubbing; nil otherwise.
     @State private var scrubDate: Date?
@@ -844,7 +931,7 @@ struct HomeGlucoseChartView: View {
     private var yDomain: ClosedRange<Double> { heldYDomain ?? model.yDomain }
 
     /// What the chart says at one moment: your reading (or Loop's prediction, ahead of now)
-    /// and what past days usually did then.
+    /// and, ahead of now, what usually happens from moments like this.
     struct Readout: Equatable {
         let date: Date
         let value: Double?
@@ -857,7 +944,7 @@ struct HomeGlucoseChartView: View {
         let nearest = source.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
         let hit = nearest.flatMap { abs($0.date.timeIntervalSince(date)) <= 8 * 60 ? $0 : nil }
         let snapped = hit?.date ?? date
-        return Readout(date: snapped, value: hit?.value, isPrediction: date > now && hit != nil, usual: model.history.bin(near: snapped))
+        return Readout(date: snapped, value: hit?.value, isPrediction: date > now && hit != nil, usual: model.outcome?.bin(near: snapped))
     }
 
     var body: some View {
@@ -866,12 +953,22 @@ struct HomeGlucoseChartView: View {
         let latest = model.glucose.filter { window.contains($0.date) }.max { $0.date < $1.date }
         let scrub = scrubDate.map { readout(at: $0, now: now) }
         let drawWindow = model.drawWindow
-        let bins = model.history.bins.filter { drawWindow.contains($0.date) }
+        let bins = (model.outcome?.bins ?? []).filter { drawWindow.contains($0.date) }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 legend(color: HomeTheme.today, height: 3, text: NSLocalizedString("Today", comment: "Home chart legend: today's line"))
-                typicalLegend
-                Spacer(minLength: 0)
+                if model.outcome != nil {
+                    usuallyLegend
+                }
+                Spacer(minLength: 4)
+                if let text = tendencyText {
+                    Text(text)
+                        .homeStyle(.label)
+                        .foregroundColor(HomeTheme.historyMedian)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
             .padding(.horizontal, HomeLayout.edge)
 
@@ -884,7 +981,7 @@ struct HomeGlucoseChartView: View {
                         .foregroundStyle(HomeTheme.greenSoft)
                 }
 
-                // Past days: middle 80% (light), middle half (a bit stronger), median line.
+                // Usually next, from now: middle 80% (light), middle half (a bit stronger), median line.
                 ForEach(bins, id: \.date) { bin in
                     AreaMark(x: .value("Time", bin.date),
                              yStart: .value("Low", bin.low),
@@ -902,7 +999,7 @@ struct HomeGlucoseChartView: View {
                         .interpolationMethod(.catmullRom)
                 }
                 ForEach(bins, id: \.date) { bin in
-                    LineMark(x: .value("Time", bin.date), y: .value("Glucose", bin.median), series: .value("Line", "Typical"))
+                    LineMark(x: .value("Time", bin.date), y: .value("Glucose", bin.median), series: .value("Line", "Usually"))
                         .foregroundStyle(HomeTheme.historyMedian)
                         .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                         .interpolationMethod(.catmullRom)
@@ -1024,7 +1121,7 @@ struct HomeGlucoseChartView: View {
             .sensoryFeedback(.selection, trigger: scrub?.date)
             .sensoryFeedback(.impact(weight: .light), trigger: scrubbing) { _, started in started }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(String(format: NSLocalizedString("Glucose chart: today over the past %d days. Opens the prediction details.", comment: "Home chart accessibility label (1: number of days)"), model.historyDays))
+            .accessibilityLabel(NSLocalizedString("Glucose chart: today, Loop's prediction, and what usually happens next from here. Opens the prediction details.", comment: "Home chart accessibility label"))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { model.onChartTap() }
 
@@ -1151,7 +1248,7 @@ struct HomeGlucoseChartView: View {
                 .homeStyle(.caption)
                 .foregroundColor(HomeTheme.muted)
             if let usual = r.usual {
-                Text(String(format: NSLocalizedString("Typical %@ · %@–%@", comment: "Chart scrub readout: past days' median and middle-80% range (1: median, 2: low, 3: high)"),
+                Text(String(format: NSLocalizedString("Usually %@ · %@–%@", comment: "Chart scrub readout: what usually happens next from moments like now, median and middle-80% range (1: median, 2: low, 3: high)"),
                             model.format(usual.median), model.format(usual.low), model.format(usual.high)))
                     .homeStyle(.caption)
                     .foregroundColor(HomeTheme.historyMedian)
@@ -1205,15 +1302,36 @@ struct HomeGlucoseChartView: View {
         return ticks
     }
 
-    /// The band with the median through it, matching how past days are drawn.
-    private var typicalLegend: some View {
+    /// "↑ 168 in 1 h 40 m": where the usual path heads, so a rebound after a low (or a drop
+    /// after a high) is obvious before you act.
+    private var tendencyText: String? {
+        guard let outcome = model.outcome else { return nil }
+        func duration(_ t: TimeInterval) -> String {
+            let minutes = Int((t / 60 / 5).rounded()) * 5
+            if minutes < 60 { return String(format: NSLocalizedString("%d min", comment: "Duration in minutes"), minutes) }
+            let h = minutes / 60, m = minutes % 60
+            return m == 0 ? String(format: NSLocalizedString("%d h", comment: "Duration in hours"), h)
+                          : String(format: NSLocalizedString("%1$d h %2$d min", comment: "Duration in hours and minutes"), h, m)
+        }
+        switch outcome.tendency {
+        case .rises(let to, let after):
+            return String(format: NSLocalizedString("Usually ↑ %1$@ in %2$@", comment: "Home chart: usual path rises (1: value, 2: time)"), model.format(to), duration(after))
+        case .falls(let to, let after):
+            return String(format: NSLocalizedString("Usually ↓ %1$@ in %2$@", comment: "Home chart: usual path falls (1: value, 2: time)"), model.format(to), duration(after))
+        case .steady:
+            return NSLocalizedString("Usually steady", comment: "Home chart: usual path stays near the current value")
+        }
+    }
+
+    /// The band with the median through it, matching how "usually next" is drawn.
+    private var usuallyLegend: some View {
         HStack(spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 3).fill(HomeTheme.history.opacity(Self.outerBandOpacity)).frame(width: 16, height: 12)
                 RoundedRectangle(cornerRadius: 2).fill(HomeTheme.history.opacity(Self.innerBandOpacity)).frame(width: 16, height: 6)
                 Capsule().fill(HomeTheme.historyMedian).frame(width: 16, height: 1.5)
             }
-            Text(NSLocalizedString("Typical", comment: "Home chart legend: median and usual range of past days"))
+            Text(NSLocalizedString("Usually next", comment: "Home chart legend: what usually happened next from moments like now"))
                 .homeStyle(.label)
                 .foregroundColor(HomeTheme.muted)
         }
