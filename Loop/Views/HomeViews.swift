@@ -1007,12 +1007,6 @@ struct HomeGlucoseChartView: View {
             .accessibilityLabel(String(format: NSLocalizedString("Glucose chart: today over the past %d days. Opens the prediction details.", comment: "Home chart accessibility label (1: number of days)"), model.historyDays))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { model.onChartTap() }
-            // VoiceOver only: swipe up/down on the chart zooms, as with any adjustable control.
-            .accessibilityValue(spanText)
-            .accessibilityAdjustableAction { direction in
-                model.zoom(by: direction == .increment ? 2 : 0.5, aroundFraction: 0.5)
-                model.saveZoom()
-            }
 
         }
         // No card: the chart sits on the screen background and runs to both edges of the phone.
