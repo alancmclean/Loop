@@ -741,7 +741,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             // The home chart has its own, rolling window: as far back as the widest zoom, whatever
             // the legacy charts' start (which is set from screen width and only reaches ~1 h back on a phone).
             reloadGroup.enter()
-            let homeStart = Date(timeIntervalSinceNow: -HomeViewModel.pastHoursRange.upperBound * 3600)
+            let homeStart = Date(timeIntervalSinceNow: -HomeViewModel.maxPast)
             deviceManager.glucoseStore.getGlucoseSamples(start: homeStart, end: nil) { (result) -> Void in
                 switch result {
                 case .failure(let error):
@@ -998,9 +998,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
         homeModel.onHistoryDaysChange = { [weak self] in
             self?.refreshHomeHistory()
         }
-        homeModel.onZoomChange = { [weak self] in
-            self?.refreshHomeHistory()
-        }
         homeModel.onCancelBolus = { [weak self] in
             self?.cancelBolus()
         }
@@ -1045,9 +1042,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
     private func refreshHomeHistory() {
         let model = homeModel
         let days = model.historyDays
-        let pastHours = model.pastHours
-        homeHistory.load(days: days, unit: model.unit, pastHours: pastHours) { [weak model] days, history in
-            guard let model = model, model.historyDays == days, model.pastHours == pastHours, model.history != history else { return }
+        homeHistory.load(days: days, unit: model.unit) { [weak model] days, history in
+            guard let model = model, model.historyDays == days, model.history != history else { return }
             model.history = history
         }
     }
