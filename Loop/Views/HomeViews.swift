@@ -1428,6 +1428,44 @@ struct HomeStatsView: View {
     }
 }
 
+/// A stat tile (insulin history screen): title, with an optional badge on the same line, over a value.
+struct HomeTile: View {
+    let title: String
+    let value: String?
+    var accessory: AnyView? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        Button(action: { action?() }) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(title)
+                        .homeStyle(.label)
+                        .foregroundColor(HomeTheme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    if let accessory = accessory {
+                        accessory
+                    }
+                }
+                .frame(minHeight: 22)
+                Text(value ?? "--")
+                    .homeStyle(.value)
+                    .foregroundColor(HomeTheme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(HomeTheme.card))
+        }
+        .buttonStyle(.plain)
+        .disabled(action == nil)
+    }
+}
+
 /// One row of the stats table: name on the left; badge, value and a chevron on the right.
 struct HomeStatRow: View {
     let title: String

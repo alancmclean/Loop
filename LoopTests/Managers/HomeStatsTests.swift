@@ -244,3 +244,92 @@ final class HomeStatsTests: XCTestCase {
         XCTAssertEqual(model.start, -14 * hour, accuracy: 1e-6)   // 6 h ahead (all of the prediction), 14 h back
     }
 }
+
+// MARK: - Insulin history screen
+
+final class InsulinHistorySummaryTests: XCTestCase {
+
+    private var calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "America/New_York")!
+        return c
+    }()
+
+    private func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+    }
+
+    private func bolus(_ d: Date, _ units: Double) -> InsulinHistorySummary.Dose {
+        .init(start: d, end: d, units: units)
+    }
+
+    /// `units` at 06:00 on `daysAgo` days before Dec 6, 2026.
+    private func day(_ daysAgo: Int, _ units: Double) -> InsulinHistorySummary.Dose {
+        bolus(calendar.date(byAdding: .day, value: -daysAgo, to: date(2026, 12, 6, 6))!, units)
+    }
+
+    private let now = { () -> Date in
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "America/New_York")!
+        return c.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 12))!
+    }()
+
+    func testTypicalDayWeekAverageAndDaysUnderGoal() throws {
+        // Days 1–3: 10 U; day 4: nothing; days 5–7: 20 U; days 8–10: 100 U.
+        var past = [1, 2, 3].map { day($0, 10) } + [5, 6, 7].map { day($0, 20) }
+        past += [8, 9, 10].map { day($0, 100) }
+        let s = InsulinHistorySummary.build(past: past, today: [], days: 10, now: now, calendar: calendar)
+        XCTAssertEqual(s.dayCount, 9)                                     // the empty day doesn't count
+        XCTAssertEqual(try XCTUnwrap(s.typicalTotal), 20, accuracy: 1e-9) // median of the 9 totals
+        XCTAssertEqual(try XCTUnwrap(s.weekAverage), 15, accuracy: 1e-9)  // days 1–7 with data: (3×10 + 3×20) / 6
+        XCTAssertEqual(s.daysAtOrUnder(15), 3)
+        XCTAssertEqual(s.daysAtOrUnder(20), 6)                            // "at or under" includes equal
+        XCTAssertEqual(s.daysAtOrUnder(5), 0)
+    }
+
+    func testTypicalDayNeedsFiveDaysWithData() {
+        let four = InsulinHistorySummary.build(past: (1...4).map { day($0, 10) }, today: [], days: 30, now: now, calendar: calendar)
+        XCTAssertNil(four.typicalTotal)
+        XCTAssertNil(four.projectedTotal)
+        XCTAssertTrue(four.bins.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(four.weekAverage), 10, accuracy: 1e-9)  // the average only needs one day
+        let five = InsulinHistorySummary.build(past: (1...5).map { day($0, 10) }, today: [], days: 30, now: now, calendar: calendar)
+        XCTAssertEqual(try XCTUnwrap(five.typicalTotal), 10, accuracy: 1e-9)
+    }
+
+    func testTodayTotalStopsAtNowAndProratesBasal() {
+        let today: [InsulinHistorySummary.Dose] = [
+            bolus(date(2026, 12, 6, 8), 3),                                       // before now
+            bolus(date(2026, 12, 6, 13), 5),                                      // after now: not yet
+            .init(start: date(2026, 12, 6, 11), end: date(2026, 12, 6, 13), units: 2), // half by 12:00
+        ]
+        let s = InsulinHistorySummary.build(past: [], today: today, days: 7, now: now, calendar: calendar)
+        XCTAssertEqual(s.todayTotal, 4, accuracy: 1e-9)
+        XCTAssertEqual(s.today.last?.value ?? -1, 4, accuracy: 1e-9)
+        XCTAssertEqual(s.today.first?.value ?? -1, 0, accuracy: 1e-9)   // starts at zero at midnight
+    }
+
+    func testDoseAcrossMidnightIsSplitBetweenDays() throws {
+        // 2 U over Dec 4 23:00 – Dec 5 01:00: 1 U to each day.
+        var past = [InsulinHistorySummary.Dose(start: date(2026, 12, 4, 23), end: date(2026, 12, 5, 1), units: 2)]
+        past += [day(1, 9), day(2, 9)]
+        let s = InsulinHistorySummary.build(past: past, today: [], days: 2, now: now, calendar: calendar)
+        XCTAssertEqual(s.dayTotals.sorted(), [10, 10])
+    }
+
+    func testProjectionAddsMedianOfWhatPastDaysAddedFromNow() throws {
+        // Each past day: 4 U in the morning, then 1–5 U in the evening.
+        var past: [InsulinHistorySummary.Dose] = []
+        for k in 1...5 {
+            let morning = calendar.date(byAdding: .day, value: -k, to: date(2026, 12, 6, 6))!
+            let evening = calendar.date(byAdding: .day, value: -k, to: date(2026, 12, 6, 18))!
+            past += [bolus(morning, 4), bolus(evening, Double(k))]
+        }
+        let today = [bolus(date(2026, 12, 6, 7), 6)]
+        let s = InsulinHistorySummary.build(past: past, today: today, days: 5, now: now, calendar: calendar)
+        // 6 U so far + median(1, 2, 3, 4, 5) = 9 U.
+        XCTAssertEqual(try XCTUnwrap(s.projectedTotal), 9, accuracy: 1e-9)
+        XCTAssertEqual(s.projected.first?.value ?? -1, 6, accuracy: 1e-9)        // starts from today's total
+        XCTAssertEqual(try XCTUnwrap(s.typicalTotal), 7, accuracy: 1e-9)        // median of 5…9
+    }
+}
