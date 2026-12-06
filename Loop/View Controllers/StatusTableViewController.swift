@@ -1048,6 +1048,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
             // Bolus progress lives in the glucose card's bolus panel now.
             case .enactingBolus, .bolusing, .cancelingBolus:
                 return false
+            // No row for an active preset (custom or pre-meal); presets are started and
+            // stopped from the presets button in the action bar.
+            case .scheduleOverrideEnabled:
+                return false
             default:
                 return true
             }
