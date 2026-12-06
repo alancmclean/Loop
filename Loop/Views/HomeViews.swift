@@ -221,11 +221,39 @@ final class HomeViewModel: ObservableObject {
         unit == .milligramsPerDeciliter ? "mg/dL" : "mmol/L"
     }
 
-    static func chartWindow(now: Date = Date()) -> ClosedRange<Date> {
-        now.addingTimeInterval(-3 * 3600)...now.addingTimeInterval(3 * 3600)
+    // Chart zoom: how many hours of the past the chart shows (pinch to change).
+    static let pastHoursRange: ClosedRange<Double> = 1...24
+    static let defaultPastHours = 3.0
+    /// The prediction only runs as long as insulin acts, so the future side stops growing here.
+    static let maxFutureHours = 6.0
+    private static let pastHoursKey = "com.loopkit.Loop.Home.pastHours"
+
+    /// Changes live while pinching; `commitZoom()` saves it and refreshes the past-days bands.
+    @Published var pastHours: Double = {
+        let saved = UserDefaults.standard.double(forKey: HomeViewModel.pastHoursKey)
+        return HomeViewModel.pastHoursRange.contains(saved) ? saved : HomeViewModel.defaultPastHours
+    }()
+
+    var onZoomChange: () -> Void = {}
+
+    func commitZoom() {
+        UserDefaults.standard.set(pastHours, forKey: Self.pastHoursKey)
+        onZoomChange()
     }
 
-    var chartWindow: ClosedRange<Date> { Self.chartWindow() }
+    static func clampPastHours(_ hours: Double) -> Double {
+        min(max(hours, pastHoursRange.lowerBound), pastHoursRange.upperBound)
+    }
+
+    /// `pastHours` back from now and as far ahead (up to `maxFutureHours`), so "now" sits in the
+    /// middle at the default zoom and moves right as you zoom out.
+    static func chartWindow(now: Date = Date(), pastHours: Double = defaultPastHours) -> ClosedRange<Date> {
+        let past = clampPastHours(pastHours)
+        let future = min(past, maxFutureHours)
+        return now.addingTimeInterval(-past * 3600)...now.addingTimeInterval(future * 3600)
+    }
+
+    var chartWindow: ClosedRange<Date> { Self.chartWindow(pastHours: pastHours) }
 
     /// Fits today, the prediction and the target, plus the middle 80% of past readings, so a
     /// handful of extreme past days don't flatten today's line.
@@ -401,19 +429,19 @@ final class HomeGlucoseHistoryLoader {
     }
 
     /// Calls back on the main queue. Cheap after the first read of the day; safe to call on every refresh.
-    func load(days: Int, unit: HKUnit, completion: @escaping (Int, HomeHistory) -> Void) {
+    func load(days: Int, unit: HKUnit, pastHours: Double, completion: @escaping (Int, HomeHistory) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
         let calendar = Calendar.current
         let dayStart = calendar.startOfDay(for: Date())
 
         guard let cache = cache, cache.dayStart == dayStart else {
-            pending = { [weak self] in self?.load(days: days, unit: unit, completion: completion) }
+            pending = { [weak self] in self?.load(days: days, unit: unit, pastHours: pastHours, completion: completion) }
             fetch(dayStart: dayStart)
             return
         }
 
         let points = cache.points
-        let window = HomeViewModel.chartWindow()
+        let window = HomeViewModel.chartWindow(pastHours: pastHours)
         queue.async {
             let history = HomeHistory.build(points: points, days: days, window: window, calendar: calendar) { mgdl in
                 unit == .milligramsPerDeciliter ? mgdl : HKQuantity(unit: .milligramsPerDeciliter, doubleValue: mgdl).doubleValue(for: unit)
@@ -737,6 +765,8 @@ struct HomeGlucoseChartView: View {
     @State private var scrubbing = false
     /// Resets itself if the system cancels the gesture, so scrubbing can never get stuck on.
     @GestureState private var pressActive = false
+    /// The zoom when the current pinch began; nil when not pinching.
+    @State private var zoomBase: Double?
 
     /// What the chart says at one moment: your reading (or Loop's prediction, ahead of now)
     /// and what past days usually did then.
@@ -882,6 +912,14 @@ struct HomeGlucoseChartView: View {
                             .fill(Color.clear)
                             .contentShape(Rectangle())
                             .gesture(scrubGesture(proxy: proxy, plot: plot, window: window))
+                            .simultaneousGesture(zoomGesture)
+                        if zoomBase != nil {
+                            zoomLabel
+                                .frame(width: plot.width)
+                                .offset(x: plot.minX, y: plot.minY + 6)
+                                .allowsHitTesting(false)
+                                .transition(.opacity)
+                        }
                         if let scrub = scrub, let x = proxy.position(forX: scrub.date) {
                             let width: CGFloat = 156
                             readoutBubble(scrub)
@@ -895,6 +933,7 @@ struct HomeGlucoseChartView: View {
             }
             .sensoryFeedback(.selection, trigger: scrub?.date)
             .sensoryFeedback(.impact(weight: .light), trigger: scrubbing) { _, started in started }
+            .sensoryFeedback(.selection, trigger: Int(model.pastHours.rounded())) { _, _ in zoomBase != nil }
             .onChange(of: pressActive) { _, active in
                 if !active { endScrub() }
             }
@@ -902,6 +941,12 @@ struct HomeGlucoseChartView: View {
             .accessibilityLabel(String(format: NSLocalizedString("Glucose chart: today over the past %d days. Opens the prediction details.", comment: "Home chart accessibility label (1: number of days)"), model.historyDays))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { model.onChartTap() }
+            .accessibilityValue(String(format: NSLocalizedString("Past %@", comment: "Home chart zoom, spoken (1: duration)"), zoomText))
+            .accessibilityAdjustableAction { direction in
+                let factor = direction == .increment ? 0.5 : 2
+                model.pastHours = HomeViewModel.clampPastHours(model.pastHours * factor)
+                model.commitZoom()
+            }
 
         }
         // No card: the chart sits on the screen background and runs to both edges of the phone.
@@ -933,6 +978,55 @@ struct HomeGlucoseChartView: View {
             }
             .onEnded { _ in endScrub() }
             .exclusively(before: TapGesture().onEnded { model.onChartTap() })
+    }
+
+    /// Pinch out to see less time in more detail, pinch in to see more. Takes over from scrubbing
+    /// and stops the screen scrolling while two fingers are down.
+    private var zoomGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                let base: Double
+                if let existing = zoomBase {
+                    base = existing
+                } else {
+                    endScrub()
+                    base = model.pastHours
+                    withAnimation(.easeOut(duration: 0.15)) { zoomBase = base }
+                    model.onScrubbingChange(true)
+                }
+                guard value.magnification > 0 else { return }
+                let hours = HomeViewModel.clampPastHours(base / Double(value.magnification))
+                if hours != model.pastHours { model.pastHours = hours }
+            }
+            .onEnded { _ in endZoom() }
+    }
+
+    private func endZoom() {
+        guard zoomBase != nil else { return }
+        withAnimation(.easeOut(duration: 0.25)) { zoomBase = nil }
+        model.onScrubbingChange(false)
+        model.commitZoom()
+    }
+
+    /// "45 min", "3 h", "1.5 h", "24 h".
+    private var zoomText: String {
+        let hours = model.pastHours
+        if hours < 1.5 {
+            return String(format: NSLocalizedString("%d min", comment: "Home chart zoom (1: minutes)"), Int((hours * 60 / 15).rounded() * 15))
+        }
+        let rounded = hours < 6 ? (hours * 2).rounded() / 2 : hours.rounded()
+        let text = rounded.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(rounded)) : String(format: "%.1f", rounded)
+        return String(format: NSLocalizedString("%@ h", comment: "Home chart zoom (1: hours)"), text)
+    }
+
+    private var zoomLabel: some View {
+        Text(String(format: NSLocalizedString("Past %@", comment: "Home chart zoom label while pinching (1: duration)"), zoomText))
+            .homeStyle(.label)
+            .foregroundColor(HomeTheme.ink)
+            .monospacedDigit()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(HomeTheme.card).shadow(color: Color.black.opacity(0.12), radius: 8, y: 3))
     }
 
     private func endScrub() {
@@ -975,15 +1069,17 @@ struct HomeGlucoseChartView: View {
         )
     }
 
-    /// Every second whole hour in the window, skipping any within 25 minutes of either edge so
-    /// no label is cut off where the chart meets the card edge.
+    /// Whole hours at a stride that keeps about three or four labels at any zoom, skipping any
+    /// near either edge so no label is cut off where the chart meets the screen edge.
     private func xTicks(_ window: ClosedRange<Date>) -> [Date] {
         let calendar = Calendar.current
-        let margin: TimeInterval = 25 * 60
+        let spanHours = window.upperBound.timeIntervalSince(window.lowerBound) / 3600
+        let stride = [1, 2, 3, 4, 6, 8, 12].first { spanHours / Double($0) <= 4 } ?? 12
+        let margin: TimeInterval = min(25 * 60, spanHours * 3600 * 0.07)
         guard var hour = calendar.dateInterval(of: .hour, for: window.lowerBound)?.end else { return [] }
         var ticks: [Date] = []
         while hour < window.upperBound {
-            if calendar.component(.hour, from: hour) % 2 == 0,
+            if calendar.component(.hour, from: hour) % stride == 0,
                hour.timeIntervalSince(window.lowerBound) >= margin,
                window.upperBound.timeIntervalSince(hour) >= margin {
                 ticks.append(hour)
