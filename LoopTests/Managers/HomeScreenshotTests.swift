@@ -37,8 +37,8 @@ final class HomeScreenshotTests: XCTestCase {
         let scenarios = [
             Scenario(name: "01-light", scheme: .light, unit: .milligramsPerDeciliter, bolus: .idle, historyDays: 30),
             Scenario(name: "02-dark", scheme: .dark, unit: .milligramsPerDeciliter, bolus: .idle, historyDays: 30),
-            Scenario(name: "03-bolusing", scheme: .light, unit: .milligramsPerDeciliter, bolus: .delivering(delivered: 1.35, total: 3.2), historyDays: 90),
-            Scenario(name: "04-mmol-dark", scheme: .dark, unit: .millimolesPerLiter, bolus: .idle, historyDays: 60),
+            Scenario(name: "03-bolusing", scheme: .light, unit: .milligramsPerDeciliter, bolus: .delivering(delivered: 1.35, total: 3.2), historyDays: 30),
+            Scenario(name: "04-mmol-dark", scheme: .dark, unit: .millimolesPerLiter, bolus: .idle, historyDays: 30),
         ]
 
         for scenario in scenarios {
@@ -97,7 +97,6 @@ final class HomeScreenshotTests: XCTestCase {
             }
         }
         past.sort { $0.date < $1.date }
-        model.historyDays = historyDays
         model.history = HomeHistory.build(points: past, days: historyDays, window: HomeViewModel.chartWindow(now: now), convert: convert)
 
         // Today: the last 3 hours running a little above typical, rising now.
@@ -161,7 +160,7 @@ private struct HomeScreenshotScreen: View {
     /// Look-alike of the UIKit action bar in StatusTableViewController.
     private var actionBar: some View {
         HStack(spacing: 8) {
-            pill("Carbs", fill: HomeTheme.coral, text: .white)
+            pill("Carbs", fill: Color(uiColor: HomeTheme.carbsUI), text: .white)
             pill("Bolus", fill: HomeTheme.ink, text: HomeTheme.ground)
             Spacer()
             circle("slider.horizontal.3")
@@ -181,10 +180,9 @@ private struct HomeScreenshotScreen: View {
 
     private func circle(_ symbol: String) -> some View {
         Image(systemName: symbol)
-            .font(.system(size: 17, weight: .semibold))
+            .font(.system(size: 20, weight: .semibold))
             .foregroundColor(HomeTheme.ink)
             .frame(width: 50, height: 50)
-            .background(Circle().fill(HomeTheme.card))
             .padding(.leading, 2)
     }
 }
