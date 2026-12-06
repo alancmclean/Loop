@@ -395,16 +395,39 @@ struct HomeHistoryBin: Equatable {
 }
 
 /// What usually happened next, the last times you were where you are now: past moments at a
-/// similar glucose, moving in a similar direction, and the next few hours after each. Those
-/// hours include whatever you did then (treating a low, a correction), so the line shows how
-/// you usually respond, e.g. a low that's usually followed by a rebound high.
+/// similar glucose, moving in a similar direction, with a similar amount of insulin active and
+/// the same kind of activity, and the next few hours after each. Those hours include whatever
+/// you did then (treating a low, a correction), so the line shows how you usually respond,
+/// e.g. a low that's usually followed by a rebound high.
 struct HomeOutcome: Equatable {
-    /// Where now is: the latest reading and how fast it's changing.
+    /// How active you are around a moment (the adaptive layer's rules: a workout of 20+ minutes,
+    /// from Health or detected from motion, and step counts).
+    enum Activity: Int, Equatable {
+        case still
+        /// 1,000+ steps in the last 2 hours, or 3–12 hours after exercise.
+        case moving
+        /// Exercising, or within 3 hours after.
+        case exercise
+    }
+
+    /// Where now is: the latest reading, how fast it's changing, insulin active and activity.
     struct Situation: Equatable {
         let date: Date
         let mgdl: Double
         /// mg/dL per minute, over about the last 15 minutes.
         let rate: Double
+        /// Units of insulin on board (all delivered insulin, basal included); nil if unknown.
+        var iob: Double? = nil
+        var activity: Activity = .still
+    }
+
+    /// What the past moments were matched on. The match loosens in steps when too few are alike:
+    /// first activity is only "exercise or not", then insulin on board is dropped. Exercise
+    /// versus not always has to match: exercise changes what happens next too much to mix.
+    struct Match: Equatable {
+        var insulin: Bool
+        /// True: still, moving and exercise each match only themselves.
+        var exactActivity: Bool
     }
 
     /// The direction the middle path takes, if it moves enough to matter.
@@ -419,6 +442,7 @@ struct HomeOutcome: Equatable {
     /// How many separate past moments matched.
     var episodes: Int
     var tendency: Tendency
+    var match: Match
 
     static let step: TimeInterval = 10 * 60
     static let horizon: TimeInterval = 3 * 3600
@@ -427,6 +451,8 @@ struct HomeOutcome: Equatable {
     /// 0.5 mg/dL per minute (a trend arrow step is 1). Widened up to twice if too few match.
     static let levelTolerance = (mgdl: 8.0, fraction: 0.08)
     static let rateTolerance = 0.5
+    /// Similar insulin on board: within 0.75 U or 25%, whichever is wider (widened with the rest).
+    static let iobTolerance = (units: 0.75, fraction: 0.25)
     static let widening = [1.0, 1.5, 2.0]
     /// Past moments closer together than this are one episode, so a long stretch at the same
     /// level doesn't count many times.
@@ -486,30 +512,60 @@ struct HomeOutcome: Equatable {
     ///   - points: Past readings in mg/dL, sorted by date, all at least `horizon` before now
     ///     (so every match has had time to play out).
     ///   - convert: mg/dL to the display unit (must be linear: it's applied to values, not differences).
-    static func build(points: [AOGlucosePoint], situation now: Situation, convert: (Double) -> Double) -> HomeOutcome? {
+    ///   - features: Insulin on board and activity at a past moment. Without it (or without
+    ///     `situation.iob`), moments are matched on glucose alone, or glucose and activity.
+    static func build(points: [AOGlucosePoint], situation now: Situation, convert: (Double) -> Double,
+                      features: ((Date) -> (iob: Double?, activity: Activity))? = nil) -> HomeOutcome? {
         guard points.count > 3 else { return nil }
         let rates: [Double?] = points.indices.map { rate(at: $0, in: points) }
+        var featureCache: [Int: (iob: Double?, activity: Activity)] = [:]
+        func featuresAt(_ i: Int) -> (iob: Double?, activity: Activity) {
+            if let f = featureCache[i] { return f }
+            let f: (iob: Double?, activity: Activity) = features?(points[i].date) ?? (iob: nil, activity: .still)
+            featureCache[i] = f
+            return f
+        }
+
+        let canUseInsulin = now.iob != nil && features != nil
+        let tiers: [Match] = (canUseInsulin ? [Match(insulin: true, exactActivity: true), Match(insulin: true, exactActivity: false)] : [])
+            + [Match(insulin: false, exactActivity: true), Match(insulin: false, exactActivity: false)]
 
         var episodes: [(index: Int, score: Double)] = []
-        for factor in widening {
-            let levelTol = max(levelTolerance.mgdl, levelTolerance.fraction * now.mgdl) * factor
-            let rateTol = rateTolerance * factor
-            episodes = []
-            var group: (index: Int, score: Double, last: Date)?
-            for (i, p) in points.enumerated() {
-                guard let r = rates[i] else { continue }
-                let dLevel = abs(p.mgdl - now.mgdl), dRate = abs(r - now.rate)
-                guard dLevel <= levelTol, dRate <= rateTol else { continue }
-                let score = dLevel / levelTol + dRate / rateTol
-                if let g = group, p.date.timeIntervalSince(g.last) <= episodeGap {
-                    group = score < g.score ? (i, score, p.date) : (g.index, g.score, p.date)
-                } else {
-                    if let g = group { episodes.append((g.index, g.score)) }
-                    group = (i, score, p.date)
+        var used = tiers[0]
+        tierLoop: for tier in tiers {
+            for factor in widening {
+                let levelTol = max(levelTolerance.mgdl, levelTolerance.fraction * now.mgdl) * factor
+                let rateTol = rateTolerance * factor
+                let iobTol = max(iobTolerance.units, iobTolerance.fraction * (now.iob ?? 0)) * factor
+                episodes = []
+                var group: (index: Int, score: Double, last: Date)?
+                for (i, p) in points.enumerated() {
+                    guard let r = rates[i] else { continue }
+                    let dLevel = abs(p.mgdl - now.mgdl), dRate = abs(r - now.rate)
+                    guard dLevel <= levelTol, dRate <= rateTol else { continue }
+                    let f = featuresAt(i)
+                    let activityMatches = tier.exactActivity
+                        ? f.activity == now.activity
+                        : (f.activity == .exercise) == (now.activity == .exercise)
+                    guard activityMatches else { continue }
+                    var score = dLevel / levelTol + dRate / rateTol
+                    if tier.insulin {
+                        guard let iob = f.iob, let nowIOB = now.iob, abs(iob - nowIOB) <= iobTol else { continue }
+                        score += abs(iob - nowIOB) / iobTol
+                    }
+                    if let g = group, p.date.timeIntervalSince(g.last) <= episodeGap {
+                        group = score < g.score ? (i, score, p.date) : (g.index, g.score, p.date)
+                    } else {
+                        if let g = group { episodes.append((g.index, g.score)) }
+                        group = (i, score, p.date)
+                    }
+                }
+                if let g = group { episodes.append((g.index, g.score)) }
+                if episodes.count >= minEpisodes {
+                    used = tier
+                    break tierLoop
                 }
             }
-            if let g = group { episodes.append((g.index, g.score)) }
-            if episodes.count >= minEpisodes { break }
         }
         guard episodes.count >= minEpisodes else { return nil }
 
@@ -548,7 +604,7 @@ struct HomeOutcome: Equatable {
                     : .falls(to: convert(medians[lo]), after: Double(lo) * step)
             }
         }
-        return HomeOutcome(bins: bins, episodes: episodes.count, tendency: tendency)
+        return HomeOutcome(bins: bins, episodes: episodes.count, tendency: tendency, match: used)
     }
 
     /// `sorted` must be sorted ascending and non-empty.
@@ -559,12 +615,87 @@ struct HomeOutcome: Equatable {
     }
 }
 
+/// Insulin and activity around past moments, for matching them with now.
+struct HomeOutcomeContext {
+    /// Sorted by start.
+    var doses: [AOInsulinDose]
+    /// Sorted by start: Health workouts plus rides and runs detected from motion.
+    var workouts: [AOWorkout]
+    /// Hourly step totals (stamped mid-hour), sorted by date.
+    var steps: [AOMetricSample]
+
+    static let empty = HomeOutcomeContext(doses: [], workouts: [], steps: [])
+    private static let rules = AOSignalRules()
+
+    init(doses: [AOInsulinDose], workouts: [AOWorkout], steps: [AOMetricSample]) {
+        self.doses = doses.sorted { $0.start < $1.start }
+        self.workouts = workouts.sorted { $0.start < $1.start }
+        self.steps = steps.sorted { $0.date < $1.date }
+    }
+
+    /// The older part (cached once a day) before `boundary`, the recent part from it on.
+    static func merged(older: HomeOutcomeContext, recent: HomeOutcomeContext, boundary: Date) -> HomeOutcomeContext {
+        HomeOutcomeContext(doses: older.doses.filter { $0.start < boundary } + recent.doses.filter { $0.start >= boundary },
+                           workouts: older.workouts.filter { $0.start < boundary } + recent.workouts.filter { $0.start >= boundary },
+                           steps: older.steps.filter { $0.date < boundary } + recent.steps.filter { $0.date >= boundary })
+    }
+
+    /// Insulin on board at `date`, the same way the adaptive layer counts it.
+    func iob(at date: Date) -> Double {
+        let lookback = date.addingTimeInterval(-12 * 3600)
+        var lo = 0, hi = doses.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if doses[mid].start < lookback { lo = mid + 1 } else { hi = mid }
+        }
+        var i = lo
+        var window: [AOInsulinDose] = []
+        while i < doses.count, doses[i].start <= date {
+            window.append(doses[i])
+            i += 1
+        }
+        return AOInsulinModel.onBoard(window, at: date)
+    }
+
+    func activity(at date: Date) -> HomeOutcome.Activity {
+        let rules = Self.rules
+        var result = HomeOutcome.Activity.still
+        for w in workouts where w.start <= date && w.duration >= rules.minWorkoutDuration {
+            let sinceEnd = date.timeIntervalSince(w.end)
+            if sinceEnd < rules.exerciseEarlyWindow { return .exercise }   // during, or within 3 h after
+            if sinceEnd < rules.exerciseLateWindow { result = .moving }
+        }
+        if result == .still, AOSignalRules.steps(in: stepsNear(date), before: date) >= rules.recentMovementSteps {
+            result = .moving
+        }
+        return result
+    }
+
+    /// The step samples from the 2 hours before `date` (binary search, so this stays fast over 90 days).
+    private func stepsNear(_ date: Date) -> [AOMetricSample] {
+        let start = date.addingTimeInterval(-2 * 3600)
+        var lo = 0, hi = steps.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if steps[mid].date < start { lo = mid + 1 } else { hi = mid }
+        }
+        var out: [AOMetricSample] = []
+        var i = lo
+        while i < steps.count, steps[i].date < date { out.append(steps[i]); i += 1 }
+        return out
+    }
+}
+
 /// Reads past glucose from Apple Health (Loop only keeps 7 days on the phone), caches it once
 /// per day, and finds what usually happened next from moments like now.
 final class HomeGlucoseHistoryLoader {
     private let reader: AOHealthHistoryReader
-    private var cache: (dayStart: Date, points: [AOGlucosePoint])?
+    private var cache: (dayStart: Date, points: [AOGlucosePoint], context: HomeOutcomeContext?)?
     private var fetching = false
+    /// Insulin, workouts and steps between two dates (from the adaptive layer); nil if unavailable.
+    var contextProvider: ((Date, Date) async -> HomeOutcomeContext?)?
+    /// The older context is cached up to here; the recent part is read on every refresh.
+    private static func boundary(dayStart: Date) -> Date { dayStart.addingTimeInterval(-12 * 3600) }
     private var pending: (() -> Void)?
     /// More days means more similar moments to learn from, especially for lows and highs.
     static let days = 90
@@ -584,18 +715,36 @@ final class HomeGlucoseHistoryLoader {
             fetch(dayStart: dayStart)
             return
         }
-        guard let situation = HomeOutcome.situation(from: recent) else {
+        guard let baseSituation = HomeOutcome.situation(from: recent) else {
             completion(nil)
             return
         }
         // Today's earlier readings count too, once they're old enough to have played out.
-        let cutoff = situation.date.addingTimeInterval(-HomeOutcome.horizon)
+        let cutoff = baseSituation.date.addingTimeInterval(-HomeOutcome.horizon)
         let points = cache.points + recent.filter { $0.date > dayStart && $0.date <= cutoff }
-        queue.async {
-            let outcome = HomeOutcome.build(points: points, situation: situation) { mgdl in
-                unit == .milligramsPerDeciliter ? mgdl : HKQuantity(unit: .milligramsPerDeciliter, doubleValue: mgdl).doubleValue(for: unit)
+        let older = cache.context
+        let provider = contextProvider
+        let boundary = Self.boundary(dayStart: dayStart)
+        let queue = self.queue
+        Task {
+            var merged: HomeOutcomeContext?
+            if let older = older, let recentContext = await provider?(boundary, Date()) {
+                merged = HomeOutcomeContext.merged(older: older, recent: recentContext, boundary: boundary)
             }
-            DispatchQueue.main.async { completion(outcome) }
+            let context = merged
+            queue.async {
+                var situation = baseSituation
+                var features: ((Date) -> (iob: Double?, activity: HomeOutcome.Activity))?
+                if let context = context {
+                    situation.iob = context.iob(at: situation.date)
+                    situation.activity = context.activity(at: situation.date)
+                    features = { date in (iob: Optional(context.iob(at: date)), activity: context.activity(at: date)) }
+                }
+                let outcome = HomeOutcome.build(points: points, situation: situation, convert: { mgdl in
+                    unit == .milligramsPerDeciliter ? mgdl : HKQuantity(unit: .milligramsPerDeciliter, doubleValue: mgdl).doubleValue(for: unit)
+                }, features: features)
+                DispatchQueue.main.async { completion(outcome) }
+            }
         }
     }
 
@@ -604,14 +753,17 @@ final class HomeGlucoseHistoryLoader {
         fetching = true
         let start = Calendar.current.date(byAdding: .day, value: -(Self.days + 1), to: dayStart) ?? dayStart
         let reader = self.reader
+        let provider = contextProvider
+        let boundary = Self.boundary(dayStart: dayStart)
         Task {
             // Up to the start of today: today's readings come from Loop's own store.
             let points = try? await reader.glucose(start: start, end: dayStart)
+            let context = await provider?(start, boundary)
             DispatchQueue.main.async {
                 self.fetching = false
                 // A failed read (Health is unreadable while the phone is locked) is retried on the next refresh.
                 guard let points = points else { return }
-                self.cache = (dayStart, points.sorted { $0.date < $1.date })
+                self.cache = (dayStart, points.sorted { $0.date < $1.date }, context)
                 let next = self.pending
                 self.pending = nil
                 next?()

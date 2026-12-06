@@ -969,7 +969,14 @@ final class StatusTableViewController: LoopChartsTableViewController {
     private var homeGlucoseSamples: [StoredGlucoseSample] = []
 
     /// Past days of glucose from Apple Health, drawn behind today's line.
-    private lazy var homeHistory = HomeGlucoseHistoryLoader(healthStore: deviceManager.healthStore)
+    private lazy var homeHistory: HomeGlucoseHistoryLoader = {
+        let loader = HomeGlucoseHistoryLoader(healthStore: deviceManager.healthStore)
+        // Insulin on board and activity for "usually next"; without the adaptive layer it matches on glucose alone.
+        loader.contextProvider = { start, end in
+            await AdaptiveOverrideManager.shared?.homeOutcomeContext(start: start, end: end)
+        }
+        return loader
+    }()
 
     /// Recent days' insulin by this time of day, for the insulin-today comparison.
     private lazy var homeInsulinHistory = HomeInsulinHistoryLoader(healthStore: deviceManager.healthStore)

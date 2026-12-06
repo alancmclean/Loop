@@ -104,7 +104,7 @@ final class AdaptiveOverrideManager {
         case config, factors, snapshot, ownSyncIdentifier, enabledAt, logs, manualSites, ticks, habits
         case suggestions, report, lastWeeklyAt, siteAlerts, remindedHabits, effectivenessNotes, lastSuggestedScale
         case todProfile, workoutHabits, workoutPrepUntil, typicalIOB, daySummaries
-        case reportSettings, lastReportBoundary
+        case reportSettings, lastReportBoundary, motionSessions
         var full: String { "com.loopkit.Loop.AdaptiveOverride." + rawValue }
     }
 
@@ -855,6 +855,58 @@ final class AdaptiveOverrideManager {
     }
 
     var daySummaries: [AODaySummary] { load(.daySummaries, as: [AODaySummary].self) ?? [] }
+
+    // MARK: - Context for the home chart's "usually next"
+
+    private struct StoredSession: Codable, Equatable {
+        let start: Date
+        let end: Date
+    }
+
+    /// Insulin, workouts and steps from `start` to `end`, so the home chart can match past
+    /// moments on insulin on board and activity. Rides and runs detected from motion are saved,
+    /// because the phone's motion log only reaches back 7 days and commutes often aren't in Health.
+    func homeOutcomeContext(start: Date, end: Date) async -> HomeOutcomeContext {
+        // Insulin acts for 6 h and exercise effects last 12 h, so look back further than `start`.
+        let lookback = start.addingTimeInterval(-12 * 3600)
+        async let dosesResult = try? historyDoses(start: lookback, end: end)
+        async let healthWorkouts = try? fetchWorkouts(start: lookback, end: end)
+        async let hourlySteps = try? fetchHourlySteps(start: start.addingTimeInterval(-3 * 3600), end: end)
+
+        var stored = load(.motionSessions, as: [StoredSession].self) ?? []
+        let now = Date()
+        if config.useMotionDetection, end > now.addingTimeInterval(-7 * 24 * 3600) {
+            let from = max(lookback, now.addingTimeInterval(-7 * 24 * 3600))
+            let detected = AOMotionWorkoutDetector().sessions(from: await motion.samples(from: from, to: end), now: min(end, now))
+            var changed = false
+            for d in detected {
+                // A session still going grows on each refresh: replace the overlapping one.
+                if let i = stored.firstIndex(where: { $0.start < d.end && $0.end > d.start }) {
+                    let merged = StoredSession(start: min(stored[i].start, d.start), end: max(stored[i].end, d.end))
+                    if merged != stored[i] { stored[i] = merged; changed = true }
+                } else {
+                    stored.append(StoredSession(start: d.start, end: d.end))
+                    changed = true
+                }
+            }
+            if changed {
+                let keepFrom = now.addingTimeInterval(-120 * 24 * 3600)
+                stored = stored.filter { $0.end > keepFrom }.sorted { $0.start < $1.start }
+                save(stored, .motionSessions)
+            }
+        }
+        let motionWorkouts = stored.filter { $0.end > lookback && $0.start < end }.map { AOWorkout(start: $0.start, end: $0.end) }
+
+        var steps = await hourlySteps ?? []
+        // Health's step totals lag; for a range ending now, top up the last 2 h from the pedometer.
+        if end > now.addingTimeInterval(-10 * 60), let live = await pedometerSteps(from: now.addingTimeInterval(-2 * 3600), to: now) {
+            let inHealth = AOSignalRules.steps(in: steps, before: now)
+            if live > inHealth { steps.append(AOMetricSample(date: now.addingTimeInterval(-60), value: live - inHealth)) }
+        }
+        return HomeOutcomeContext(doses: await dosesResult ?? [],
+                                  workouts: AOMotionWorkoutDetector.merge(health: await healthWorkouts ?? [], motion: motionWorkouts),
+                                  steps: steps)
+    }
 
     /// Hourly step totals from Health (de-duplicated across iPhone and Watch by Health's statistics).
     private func fetchHourlySteps(start: Date, end: Date) async throws -> [AOMetricSample] {
