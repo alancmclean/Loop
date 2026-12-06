@@ -1102,9 +1102,10 @@ struct HomeGlucoseChartView: View {
             HStack(spacing: 4) {
                 if model.start > 0 { Image(systemName: "chevron.left") }
                 Text(NSLocalizedString("Now", comment: "Home chart button: scroll back to the current time"))
+                    .homeStyle(.label)
                 if model.start <= 0 { Image(systemName: "chevron.right") }
             }
-            .homeStyle(.label)
+            .font(HomeType.font(.label))
             .foregroundColor(HomeTheme.ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
