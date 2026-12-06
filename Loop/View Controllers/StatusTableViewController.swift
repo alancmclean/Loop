@@ -287,6 +287,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
             state = .delivering(delivered: bolusProgressReporter?.progress.deliveredUnits ?? 0, total: dose.programmedUnits)
         case .cancelingBolus:
             state = .canceling
+        case .pumpSuspended(let resuming):
+            state = .suspended(resuming: resuming)
         default:
             state = .idle
         }
@@ -306,6 +308,26 @@ final class StatusTableViewController: LoopChartsTableViewController {
             DispatchQueue.main.async {
                 guard let self = self, self.homeModel.lastBolus != value else { return }
                 self.homeModel.lastBolus = value
+            }
+        }
+    }
+
+    private func resumeInsulin() {
+        guard case .pumpSuspended(let resuming) = statusRowMode, !resuming else { return }
+        updateBannerAndHUDandStatusRows(statusRowMode: .pumpSuspended(resuming: true), newSize: nil, animated: true)
+        deviceManager.pumpManager?.resumeDelivery() { (error) in
+            DispatchQueue.main.async {
+                if let error = error {
+                    let alert = UIAlertController(with: error, title: NSLocalizedString("Failed to Resume Insulin Delivery", comment: "The alert title for a resume error"))
+                    self.present(alert, animated: true, completion: nil)
+                    if case .suspended = self.basalDeliveryState {
+                        self.updateBannerAndHUDandStatusRows(statusRowMode: .pumpSuspended(resuming: false), newSize: nil, animated: true)
+                    }
+                } else {
+                    self.updateBannerAndHUDandStatusRows(statusRowMode: self.determineStatusRowMode(), newSize: nil, animated: true)
+                    self.refreshContext.update(with: .insulin)
+                    self.reloadData()
+                }
             }
         }
     }
@@ -493,10 +515,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 self?.presentCustomPresets(confirm: false)
             }
         ])
-        var presetsConfig = presetsCircle.configuration
-        presetsConfig?.baseBackgroundColor = (preMealSelected || workoutSelected) ? HomeTheme.coralUI : HomeTheme.cardUI
-        presetsConfig?.baseForegroundColor = (preMealSelected || workoutSelected) ? .white : HomeTheme.inkUI
-        presetsCircle.configuration = presetsConfig
+        // Same look as the settings button whether or not a preset is on (the menu shows which).
     }
 
     private func updateToggleItem(_ item: UIBarButtonItem, image: UIImage?, selected: Bool, isEnabled: Bool) {
@@ -955,7 +974,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             self.performSegue(withIdentifier: PredictionTableViewController.className, sender: nil)
         }
         homeModel.onInsulinTap = { [weak self] in
-            self?.performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: nil)
+            self?.presentInsulinHistory()
         }
         homeModel.onCarbsTap = { [weak self] in
             self?.performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: nil)
@@ -965,6 +984,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
         homeModel.onCancelBolus = { [weak self] in
             self?.cancelBolus()
+        }
+        homeModel.onResumeInsulin = { [weak self] in
+            self?.resumeInsulin()
         }
         homeModel.onScrubbingChange = { [weak self] scrubbing in
             self?.tableView.isScrollEnabled = !scrubbing
@@ -1041,21 +1063,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         case onboardingSuspended
         case recommendManualGlucoseEntry
 
-        var hasRow: Bool {
-            switch self {
-            case .hidden:
-                return false
-            // Bolus progress lives in the glucose card's bolus panel now.
-            case .enactingBolus, .bolusing, .cancelingBolus:
-                return false
-            // No row for an active preset (custom or pre-meal); presets are started and
-            // stopped from the presets button in the action bar.
-            case .scheduleOverrideEnabled:
-                return false
-            default:
-                return true
-            }
-        }
+        /// The home screen shows none of the old status rows. Bolus progress and a suspended
+        /// pump appear in the glucose card's bolus panel; presets live in the presets button.
+        var hasRow: Bool { false }
     }
 
     private var statusRowMode = StatusRowMode.hidden
@@ -1092,9 +1102,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
         return statusRowMode
     }
 
-    private var shouldShowBannerWarning: Bool {
-        alertPermissionsChecker.showWarning || alertMuter.configuration.shouldMute
-    }
+    /// The old alert-permission / muted-alerts banner isn't shown on the home screen.
+    private var shouldShowBannerWarning: Bool { false }
 
     private func updateBannerRow(animated: Bool) {
         let warningWasVisible = tableView.numberOfRows(inSection: Section.alertWarning.rawValue) != 0
@@ -1862,6 +1871,17 @@ final class StatusTableViewController: LoopChartsTableViewController {
     
     @IBAction func onSettingsTapped(_ sender: UIBarButtonItem) {
         presentSettings()
+    }
+
+    private lazy var insulinHistoryModel = InsulinHistoryViewModel(healthStore: deviceManager.healthStore, doseStore: deviceManager.doseStore)
+
+    private func presentInsulinHistory() {
+        insulinHistoryModel.load()
+        let controller = UIHostingController(rootView: InsulinHistoryView(model: insulinHistoryModel))
+        controller.title = NSLocalizedString("Insulin", comment: "Insulin history screen title")
+        controller.navigationItem.largeTitleDisplayMode = .never
+        controller.view.backgroundColor = HomeTheme.groundUI
+        navigationController?.pushViewController(controller, animated: true)
     }
 
     private func presentSettings() {

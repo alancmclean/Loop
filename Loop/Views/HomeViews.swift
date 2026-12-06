@@ -53,6 +53,15 @@ private extension UIColor {
     }
 }
 
+// MARK: - Layout
+
+enum HomeLayout {
+    /// Screen-edge inset for text and controls (the chart itself runs edge to edge).
+    static let edge: CGFloat = 22
+    /// Width of the 30/60/90 picker; the bolus panel above matches it.
+    static let pickerWidth: CGFloat = 3 * 42 + 2 * 2 + 2 * 2
+}
+
 // MARK: - Type
 
 /// One type scale for the home screen, in SF Pro (the system's own optical sizes and spacing).
@@ -185,6 +194,7 @@ final class HomeViewModel: ObservableObject {
     var onCarbsTap: () -> Void = {}
     var onHistoryDaysChange: () -> Void = {}
     var onCancelBolus: () -> Void = {}
+    var onResumeInsulin: () -> Void = {}
     /// True while a finger is scrubbing the chart (the screen stops scrolling meanwhile).
     var onScrubbingChange: (Bool) -> Void = { _ in }
 
@@ -275,6 +285,8 @@ enum HomeBolusState: Equatable {
     case starting
     case delivering(delivered: Double, total: Double)
     case canceling
+    /// Insulin delivery is suspended (tap to resume), or resuming.
+    case suspended(resuming: Bool)
 }
 
 struct HomeLastBolus: Equatable {
@@ -501,17 +513,23 @@ struct HomeHeroView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            // Trend arrow over the unit, both beside the number; the unit sits on its baseline.
+            HStack(alignment: .lastTextBaseline, spacing: 6) {
                 Text(model.currentGlucose.map(model.format) ?? "--")
                     .homeStyle(.display)
                     .foregroundColor(isStale ? HomeTheme.muted : HomeTheme.ink)
                     .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                if let trend = model.trendSymbol, !isStale {
-                    Text(trend)
-                        .homeStyle(.trend)
-                        .foregroundColor(HomeTheme.today)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let trend = model.trendSymbol, !isStale {
+                        Text(trend)
+                            .homeStyle(.trend)
+                            .foregroundColor(HomeTheme.today)
+                    }
+                    Text(model.unitLabel)
+                        .homeStyle(.label)
+                        .foregroundColor(HomeTheme.muted)
                 }
             }
             .layoutPriority(1)
@@ -521,13 +539,12 @@ struct HomeHeroView: View {
             Spacer(minLength: 12)
 
             HomeBolusPanel(model: model)
-                .frame(width: 122)
+                .frame(width: HomeLayout.pickerWidth)
                 .frame(maxHeight: .infinity)
         }
         .fixedSize(horizontal: false, vertical: true)
         // No card behind the number: it sits on the screen background; only the bolus panel is filled.
-        .padding(.leading, 22)
-        .padding(.trailing, 16)
+        .padding(.horizontal, HomeLayout.edge)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -555,12 +572,17 @@ struct HomeBolusPanel: View {
     @State private var confirmingCancel = false
 
     private var isActive: Bool { model.bolus != .idle }
+    private var isSuspended: Bool {
+        if case .suspended = model.bolus { return true }
+        return false
+    }
 
     var body: some View {
         Button {
             switch model.bolus {
             case .delivering: confirmingCancel = true
             case .idle: model.onInsulinTap()
+            case .suspended(let resuming): if !resuming { model.onResumeInsulin() }
             case .starting, .canceling: break
             }
         } label: {
@@ -572,7 +594,7 @@ struct HomeBolusPanel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(isActive ? HomeTheme.blueSoft : HomeTheme.chipNeutral)
+                    .fill(isSuspended ? HomeTheme.coral.opacity(0.12) : isActive ? HomeTheme.blueSoft : HomeTheme.chipNeutral)
             )
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
@@ -621,6 +643,20 @@ struct HomeBolusPanel: View {
             status(NSLocalizedString("Starting bolus", comment: "Home bolus panel: bolus being sent"))
         case .canceling:
             status(NSLocalizedString("Canceling", comment: "Home bolus panel: bolus being canceled"))
+        case .suspended(let resuming):
+            Text(NSLocalizedString("Insulin suspended", comment: "Home bolus panel: pump delivery suspended"))
+                .homeStyle(.label)
+                .foregroundColor(HomeTheme.redText)
+            if resuming {
+                ProgressView()
+                    .tint(HomeTheme.redText)
+                    .padding(.top, 8)
+            } else {
+                Text(NSLocalizedString("Tap to resume", comment: "Home bolus panel: resume suspended delivery"))
+                    .homeStyle(.body)
+                    .foregroundColor(HomeTheme.ink)
+                    .padding(.top, 6)
+            }
         case .delivering(let delivered, let total):
             Text(NSLocalizedString("Bolusing", comment: "Home bolus panel title while delivering"))
                 .homeStyle(.label)
@@ -680,6 +716,7 @@ struct HomeBolusPanel: View {
         switch model.bolus {
         case .delivering: return NSLocalizedString("Cancels the bolus after you confirm", comment: "")
         case .idle: return NSLocalizedString("Shows insulin history", comment: "")
+        case .suspended(resuming: false): return NSLocalizedString("Resumes insulin delivery", comment: "")
         default: return ""
         }
     }
@@ -692,8 +729,8 @@ struct HomeGlucoseChartView: View {
 
     /// Past-day bands stay quiet so today's line reads first. The inner band sits on the
     /// outer one, so the middle half shows at roughly double this.
-    static let outerBandOpacity = 0.07
-    static let innerBandOpacity = 0.07
+    static let outerBandOpacity = 0.05
+    static let innerBandOpacity = 0.05
 
     /// Where the finger is while scrubbing; nil otherwise.
     @State private var scrubDate: Date?
@@ -730,7 +767,7 @@ struct HomeGlucoseChartView: View {
                 Spacer(minLength: 4)
                 periodPicker
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, HomeLayout.edge)
 
             Chart {
                 if let range = model.targetRange {
@@ -831,7 +868,7 @@ struct HomeGlucoseChartView: View {
             .chartLegend(.hidden)
             .chartXAxis {
                 AxisMarks(values: xTicks(window)) { _ in
-                    AxisValueLabel(format: .dateTime.hour())
+                    AxisValueLabel(format: .dateTime.hour(), verticalSpacing: 3)
                         .font(HomeType.font(.caption))
                         .foregroundStyle(HomeTheme.muted)
                 }
@@ -869,7 +906,7 @@ struct HomeGlucoseChartView: View {
         }
         // No card: the chart sits on the screen background and runs to both edges of the phone.
         .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -1069,30 +1106,44 @@ struct HomeStatsView: View {
     }
 
     private func tile(_ title: String, _ value: String?, accessory: AnyView? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(alignment: .top, spacing: 6) {
-                VStack(alignment: .leading, spacing: 10) {
+        HomeTile(title: title, value: value, accessory: accessory, action: action)
+    }
+}
+
+/// A stat tile: title (with an optional badge on the same line) over a value.
+struct HomeTile: View {
+    let title: String
+    let value: String?
+    var accessory: AnyView? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        Button(action: { action?() }) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 6) {
                     Text(title)
                         .homeStyle(.label)
                         .foregroundColor(HomeTheme.muted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    Text(value ?? "--")
-                        .homeStyle(.value)
-                        .foregroundColor(HomeTheme.ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
+                    Spacer(minLength: 0)
+                    if let accessory = accessory {
+                        accessory
+                    }
                 }
-                Spacer(minLength: 0)
-                if let accessory = accessory {
-                    accessory
-                }
+                .frame(minHeight: 22)
+                Text(value ?? "--")
+                    .homeStyle(.value)
+                    .foregroundColor(HomeTheme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 18)
-            .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(HomeTheme.card))
         }
         .buttonStyle(.plain)
+        .disabled(action == nil)
     }
 }
