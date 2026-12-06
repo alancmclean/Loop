@@ -250,6 +250,110 @@ final class HomeStatsTests: XCTestCase {
         XCTAssertEqual(to, 10.55, accuracy: 0.02)
     }
 
+    // MARK: - Usually next: insulin on board and activity
+
+    /// Features by day: days below 10 get `a`, days from 10 get `b`.
+    private func features(_ a: (Double?, HomeOutcome.Activity), _ b: (Double?, HomeOutcome.Activity)) -> (Date) -> (iob: Double?, activity: HomeOutcome.Activity) {
+        let base = self.base
+        return { date in
+            let day = Int(date.timeIntervalSince(base) / 86400)
+            let f = day < 10 ? a : b
+            return (iob: f.0, activity: f.1)
+        }
+    }
+
+    func testMatchesInsulinOnBoard() throws {
+        // Days 1–8: little insulin active, rebound to 190. Days 11–18: 3 U active, keep dropping to 55.
+        let pts = ((1...8).flatMap { lowDay($0, rebound: 190) } + (11...18).flatMap { lowDay($0, rebound: 55) }).sorted { $0.date < $1.date }
+        let f = features((0.5, .still), (3.0, .still))
+
+        let heavy = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2, iob: 3.0), convert: { $0 }, features: f))
+        XCTAssertEqual(heavy.episodes, 8)
+        XCTAssertEqual(heavy.match, HomeOutcome.Match(insulin: true, exactActivity: true))
+        XCTAssertEqual(heavy.bins.last?.median ?? -1, 55, accuracy: 1e-9)
+
+        let light = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2, iob: 0.5), convert: { $0 }, features: f))
+        XCTAssertEqual(light.bins.last?.median ?? -1, 190, accuracy: 1e-9)
+
+        // Without insulin data the two kinds of day are mixed.
+        let mixed = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2)) { $0 })
+        XCTAssertEqual(mixed.episodes, 16)
+        XCTAssertEqual(mixed.bins.last?.median ?? -1, (55 + 190) / 2, accuracy: 1e-9)
+    }
+
+    func testDropsInsulinWhenNothingSimilar() throws {
+        let pts = (1...8).flatMap { lowDay($0) }
+        let f = features((0.5, .still), (0.5, .still))
+        // 10 U on board never happened before: fall back to glucose and activity.
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2, iob: 10), convert: { $0 }, features: f))
+        XCTAssertEqual(outcome.match, HomeOutcome.Match(insulin: false, exactActivity: true))
+        XCTAssertEqual(outcome.episodes, 8)
+    }
+
+    func testExerciseIsNeverMixedWithRest() throws {
+        // Days 1–8 at rest rebound to 190; only three exercise days (dropping to 55).
+        let pts = ((1...8).flatMap { lowDay($0, rebound: 190) } + (11...13).flatMap { lowDay($0, rebound: 55) }).sorted { $0.date < $1.date }
+        let f = features((nil, .still), (nil, .exercise))
+        // Exercising now: three exercise moments aren't enough, and resting ones don't stand in.
+        XCTAssertNil(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2, activity: .exercise), convert: { $0 }, features: f))
+        // At rest now: the exercise days are left out.
+        let rest = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2), convert: { $0 }, features: f))
+        XCTAssertEqual(rest.episodes, 8)
+        XCTAssertEqual(rest.bins.last?.median ?? -1, 190, accuracy: 1e-9)
+    }
+
+    func testLoosensActivityToExerciseOrNot() throws {
+        // Moving now, but only four past "moving" moments; eight at rest.
+        let pts = ((1...4).flatMap { lowDay($0, rebound: 120) } + (11...18).flatMap { lowDay($0, rebound: 190) }).sorted { $0.date < $1.date }
+        let f = features((nil, .moving), (nil, .still))
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2, activity: .moving), convert: { $0 }, features: f))
+        XCTAssertEqual(outcome.match, HomeOutcome.Match(insulin: false, exactActivity: false))
+        XCTAssertEqual(outcome.episodes, 12)
+    }
+
+    // MARK: - Insulin on board and activity at a moment
+
+    func testContextInsulinOnBoardMatchesAdaptiveModel() {
+        let t = date(2026, 12, 6, 12)
+        let doses = [AOInsulinDose(start: t.addingTimeInterval(-3600), end: t.addingTimeInterval(-3600), units: 4, isBolus: true),
+                     AOInsulinDose(start: t.addingTimeInterval(-2 * 3600), end: t.addingTimeInterval(-1.5 * 3600), units: 0.5),
+                     AOInsulinDose(start: t.addingTimeInterval(-20 * 3600), end: t.addingTimeInterval(-20 * 3600), units: 6, isBolus: true),
+                     AOInsulinDose(start: t.addingTimeInterval(600), end: t.addingTimeInterval(600), units: 9, isBolus: true)] // after t
+        let context = HomeOutcomeContext(doses: doses, workouts: [], steps: [])
+        XCTAssertEqual(context.iob(at: t), AOInsulinModel.onBoard(doses, at: t), accuracy: 1e-9)
+        XCTAssertGreaterThan(context.iob(at: t), 3)       // most of the 4 U bolus an hour ago is still active
+        XCTAssertLessThan(context.iob(at: t), 4.5)
+    }
+
+    func testContextActivity() {
+        let ride = AOWorkout(start: date(2026, 12, 6, 10), end: date(2026, 12, 6, 11))
+        let context = HomeOutcomeContext(doses: [], workouts: [ride], steps: [])
+        XCTAssertEqual(context.activity(at: date(2026, 12, 6, 9, 50)), .still)        // before
+        XCTAssertEqual(context.activity(at: date(2026, 12, 6, 10, 30)), .exercise)    // during
+        XCTAssertEqual(context.activity(at: date(2026, 12, 6, 13, 30)), .exercise)    // 2.5 h after
+        XCTAssertEqual(context.activity(at: date(2026, 12, 6, 15)), .moving)          // 4 h after
+        XCTAssertEqual(context.activity(at: date(2026, 12, 6, 23, 30)), .still)       // 12.5 h after
+
+        let short = HomeOutcomeContext(doses: [], workouts: [AOWorkout(start: date(2026, 12, 6, 18), end: date(2026, 12, 6, 18, 10))], steps: [])
+        XCTAssertEqual(short.activity(at: date(2026, 12, 6, 18, 5)), .still)          // under 20 minutes doesn't count
+
+        let t = date(2026, 12, 6, 12)
+        let walking = HomeOutcomeContext(doses: [], workouts: [], steps: [AOMetricSample(date: t.addingTimeInterval(-30 * 60), value: 1200)])
+        XCTAssertEqual(walking.activity(at: t), .moving)
+        let sitting = HomeOutcomeContext(doses: [], workouts: [], steps: [AOMetricSample(date: t.addingTimeInterval(-30 * 60), value: 800),
+                                                                          AOMetricSample(date: t.addingTimeInterval(-3 * 3600), value: 5000)]) // too long ago
+        XCTAssertEqual(sitting.activity(at: t), .still)
+    }
+
+    func testContextMergeSplitsAtBoundary() {
+        let b = date(2026, 12, 5, 12)
+        func bolus(_ t: Date) -> AOInsulinDose { AOInsulinDose(start: t, end: t, units: 1) }
+        let older = HomeOutcomeContext(doses: [bolus(b.addingTimeInterval(-3600)), bolus(b.addingTimeInterval(3600))], workouts: [], steps: [])
+        let recent = HomeOutcomeContext(doses: [bolus(b.addingTimeInterval(-1800)), bolus(b.addingTimeInterval(1800))], workouts: [], steps: [])
+        let merged = HomeOutcomeContext.merged(older: older, recent: recent, boundary: b)
+        XCTAssertEqual(merged.doses.map(\.start), [b.addingTimeInterval(-3600), b.addingTimeInterval(1800)])
+    }
+
     // MARK: - Chart y range
 
     func testYDomainFitsVisibleValuesInStepsOf20() {
