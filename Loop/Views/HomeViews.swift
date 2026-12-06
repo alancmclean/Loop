@@ -8,6 +8,7 @@
 //
 
 import SwiftUI
+import UIKit
 import Charts
 import HealthKit
 
@@ -221,19 +222,98 @@ final class HomeViewModel: ObservableObject {
         unit == .milligramsPerDeciliter ? "mg/dL" : "mmol/L"
     }
 
-    static func chartWindow(now: Date = Date()) -> ClosedRange<Date> {
-        now.addingTimeInterval(-3 * 3600)...now.addingTimeInterval(3 * 3600)
+    // MARK: Chart viewport (pinch to zoom, drag to move through time)
+
+    /// How far back the chart can go (the glucose loaded for it) and ahead (the prediction).
+    static let maxPast: TimeInterval = 24 * 3600
+    static let maxFuture: TimeInterval = 6 * 3600
+    static let spanRange: ClosedRange<TimeInterval> = 3600...(maxPast + maxFuture)
+    static let defaultSpan: TimeInterval = 6 * 3600
+    private static let spanKey = "com.loopkit.Loop.Home.chartSpan"
+
+    /// How much time the chart shows across its width. Saved when a pinch ends.
+    @Published private(set) var span: TimeInterval = {
+        let saved = UserDefaults.standard.double(forKey: HomeViewModel.spanKey)
+        return HomeViewModel.spanRange.contains(saved) ? saved : HomeViewModel.defaultSpan
+    }()
+    /// The chart's left edge relative to now (negative = in the past). Relative, so the chart
+    /// keeps moving with time wherever you've scrolled to.
+    @Published private(set) var start: TimeInterval = -HomeViewModel.defaultStart(for: HomeViewModel.defaultSpan)
+
+    init() {
+        start = -Self.defaultStart(for: span)
     }
 
-    var chartWindow: ClosedRange<Date> { Self.chartWindow() }
+    /// Where the left edge sits when "now" is in view: now in the middle, or with the whole
+    /// prediction showing once zoomed out far enough.
+    private static func defaultStart(for span: TimeInterval) -> TimeInterval {
+        span - min(span / 2, maxFuture)
+    }
+
+    var chartWindow: ClosedRange<Date> {
+        let now = Date()
+        return now.addingTimeInterval(start)...now.addingTimeInterval(start + span)
+    }
+
+    /// The window plus a little either side, so lines run off the edges instead of stopping short.
+    var drawWindow: ClosedRange<Date> {
+        let w = chartWindow, pad = max(span * 0.05, 15 * 60)
+        return w.lowerBound.addingTimeInterval(-pad)...w.upperBound.addingTimeInterval(pad)
+    }
+
+    /// True when the chart has been moved so far that now is off screen.
+    var isNowHidden: Bool { start > 0 || start + span < 0 }
+
+    /// The default window (used for screenshots).
+    static func chartWindow(now: Date = Date()) -> ClosedRange<Date> {
+        now.addingTimeInterval(-defaultStart(for: defaultSpan))...now.addingTimeInterval(defaultSpan - defaultStart(for: defaultSpan))
+    }
+
+    /// Everything the chart can scroll across; past-day bands are built for all of it at once,
+    /// so zooming and scrolling never wait on them.
+    static func dataRange(now: Date = Date()) -> ClosedRange<Date> {
+        now.addingTimeInterval(-maxPast)...now.addingTimeInterval(maxFuture)
+    }
+
+    private func setViewport(start newStart: TimeInterval, span newSpan: TimeInterval) {
+        let s = min(max(newSpan, Self.spanRange.lowerBound), Self.spanRange.upperBound)
+        let st = min(max(newStart, -Self.maxPast), Self.maxFuture - s)
+        if s != span { span = s }
+        if st != start { start = st }
+    }
+
+    /// Moves the chart by a fraction of its width (positive = drag right = back in time).
+    func pan(byFraction fraction: Double) {
+        setViewport(start: start - fraction * span, span: span)
+    }
+
+    /// Zooms by `scale` (>1 = in) keeping the moment under `fraction` of the width where it is,
+    /// like zooming a photo around your fingers.
+    func zoom(by scale: Double, aroundFraction fraction: Double) {
+        guard scale > 0 else { return }
+        let anchor = start + fraction * span
+        let newSpan = min(max(span / scale, Self.spanRange.lowerBound), Self.spanRange.upperBound)
+        setViewport(start: anchor - fraction * newSpan, span: newSpan)
+    }
+
+    /// Back to now, keeping the zoom.
+    func showNow() {
+        setViewport(start: -Self.defaultStart(for: span), span: span)
+    }
+
+    func saveZoom() {
+        UserDefaults.standard.set(span, forKey: Self.spanKey)
+    }
 
     /// Fits today, the prediction and the target, plus the middle 80% of past readings, so a
     /// handful of extreme past days don't flatten today's line.
     var yDomain: ClosedRange<Double> {
         let mgdl = unit == .milligramsPerDeciliter
         let window = chartWindow
+        let visibleBins = history.bins.filter { window.contains($0.date) }
         let values = (glucose + predicted).filter { window.contains($0.date) }.map(\.value)
-            + [targetRange?.lowerBound, targetRange?.upperBound, history.band?.lowerBound, history.band?.upperBound].compactMap { $0 }
+            + visibleBins.map(\.low) + visibleBins.map(\.high)
+            + [targetRange?.lowerBound, targetRange?.upperBound].compactMap { $0 }
         let step = mgdl ? 20.0 : 1.0
         let lo = ((values.min() ?? (mgdl ? 70 : 4)) - step) / step
         let hi = ((values.max() ?? (mgdl ? 180 : 10)) + step) / step
@@ -242,7 +322,7 @@ final class HomeViewModel: ObservableObject {
 
     /// Today's readings, split wherever the sensor had a gap so the line doesn't bridge it.
     var todaySegments: [HomeHistoryTrace] {
-        let window = chartWindow
+        let window = drawWindow
         var segments: [HomeHistoryTrace] = []
         var current: [HomeChartPoint] = []
         for p in glucose.filter({ window.contains($0.date) }).sorted(by: { $0.date < $1.date }) {
@@ -413,7 +493,7 @@ final class HomeGlucoseHistoryLoader {
         }
 
         let points = cache.points
-        let window = HomeViewModel.chartWindow()
+        let window = HomeViewModel.dataRange()
         queue.async {
             let history = HomeHistory.build(points: points, days: days, window: window, calendar: calendar) { mgdl in
                 unit == .milligramsPerDeciliter ? mgdl : HKQuantity(unit: .milligramsPerDeciliter, doubleValue: mgdl).doubleValue(for: unit)
@@ -735,8 +815,12 @@ struct HomeGlucoseChartView: View {
     /// Where the finger is while scrubbing; nil otherwise.
     @State private var scrubDate: Date?
     @State private var scrubbing = false
-    /// Resets itself if the system cancels the gesture, so scrubbing can never get stuck on.
-    @GestureState private var pressActive = false
+    @State private var zooming = false
+    /// The y range is held still while pinching or dragging, so only time moves; it settles
+    /// to fit what's on screen when your fingers lift.
+    @State private var heldYDomain: ClosedRange<Double>?
+
+    private var yDomain: ClosedRange<Double> { heldYDomain ?? model.yDomain }
 
     /// What the chart says at one moment: your reading (or Loop's prediction, ahead of now)
     /// and what past days usually did then.
@@ -760,6 +844,8 @@ struct HomeGlucoseChartView: View {
         let now = Date()
         let latest = model.glucose.filter { window.contains($0.date) }.max { $0.date < $1.date }
         let scrub = scrubDate.map { readout(at: $0, now: now) }
+        let drawWindow = model.drawWindow
+        let bins = model.history.bins.filter { drawWindow.contains($0.date) }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 legend(color: HomeTheme.today, height: 3, text: NSLocalizedString("Today", comment: "Home chart legend: today's line"))
@@ -779,7 +865,7 @@ struct HomeGlucoseChartView: View {
                 }
 
                 // Past days: middle 80% (light), middle half (a bit stronger), median line.
-                ForEach(model.history.bins, id: \.date) { bin in
+                ForEach(bins, id: \.date) { bin in
                     AreaMark(x: .value("Time", bin.date),
                              yStart: .value("Low", bin.low),
                              yEnd: .value("High", bin.high),
@@ -787,7 +873,7 @@ struct HomeGlucoseChartView: View {
                         .foregroundStyle(HomeTheme.history.opacity(Self.outerBandOpacity))
                         .interpolationMethod(.catmullRom)
                 }
-                ForEach(model.history.bins, id: \.date) { bin in
+                ForEach(bins, id: \.date) { bin in
                     AreaMark(x: .value("Time", bin.date),
                              yStart: .value("Lower quartile", bin.lowerQuartile),
                              yEnd: .value("Upper quartile", bin.upperQuartile),
@@ -795,7 +881,7 @@ struct HomeGlucoseChartView: View {
                         .foregroundStyle(HomeTheme.history.opacity(Self.innerBandOpacity))
                         .interpolationMethod(.catmullRom)
                 }
-                ForEach(model.history.bins, id: \.date) { bin in
+                ForEach(bins, id: \.date) { bin in
                     LineMark(x: .value("Time", bin.date), y: .value("Glucose", bin.median), series: .value("Line", "Typical"))
                         .foregroundStyle(HomeTheme.historyMedian)
                         .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
@@ -819,7 +905,7 @@ struct HomeGlucoseChartView: View {
                     .foregroundStyle(HomeTheme.muted.opacity(0.35))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 4]))
 
-                ForEach(model.predicted.filter { window.contains($0.date) }) { p in
+                ForEach(model.predicted.filter { drawWindow.contains($0.date) }) { p in
                     LineMark(x: .value("Time", p.date), y: .value("Glucose", p.value), series: .value("Line", "Prediction"))
                         .foregroundStyle(HomeTheme.prediction)
                         .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [1, 6]))
@@ -863,7 +949,7 @@ struct HomeGlucoseChartView: View {
                 }
             }
             .chartXScale(domain: window)
-            .chartYScale(domain: model.yDomain)
+            .chartYScale(domain: yDomain)
             .chartPlotStyle { $0.clipped() }
             .chartLegend(.hidden)
             .chartXAxis {
@@ -878,10 +964,32 @@ struct HomeGlucoseChartView: View {
                 GeometryReader { geo in
                     let plot = proxy.plotFrame.map { geo[$0] } ?? geo.frame(in: .local)
                     ZStack(alignment: .topLeading) {
-                        Rectangle()
-                            .fill(Color.clear)
-                            .contentShape(Rectangle())
-                            .gesture(scrubGesture(proxy: proxy, plot: plot, window: window))
+                        HomeChartGestureView(
+                            onTap: { model.onChartTap() },
+                            onScrub: { phase, x in handleScrub(phase, x: x, proxy: proxy, plot: plot) },
+                            onPinch: { phase, scale, x in handlePinch(phase, scale: scale, x: x, plot: plot) },
+                            onPan: { phase, dx in handlePan(phase, dx: dx, plot: plot) }
+                        )
+                        if zooming {
+                            Text(spanText)
+                                .homeStyle(.label)
+                                .foregroundColor(HomeTheme.ink)
+                                .monospacedDigit()
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(HomeTheme.card).shadow(color: Color.black.opacity(0.12), radius: 8, y: 3))
+                                .frame(width: plot.width)
+                                .offset(x: plot.minX, y: plot.minY + 6)
+                                .allowsHitTesting(false)
+                                .transition(.opacity)
+                        }
+                        if model.isNowHidden && scrub == nil {
+                            nowButton
+                                .padding(.horizontal, 12)
+                                .frame(width: plot.width, alignment: model.start > 0 ? .leading : .trailing)
+                                .offset(x: plot.minX, y: plot.minY + 6)
+                                .transition(.opacity)
+                        }
                         if let scrub = scrub, let x = proxy.position(forX: scrub.date) {
                             let width: CGFloat = 156
                             readoutBubble(scrub)
@@ -895,9 +1003,6 @@ struct HomeGlucoseChartView: View {
             }
             .sensoryFeedback(.selection, trigger: scrub?.date)
             .sensoryFeedback(.impact(weight: .light), trigger: scrubbing) { _, started in started }
-            .onChange(of: pressActive) { _, active in
-                if !active { endScrub() }
-            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(String(format: NSLocalizedString("Glucose chart: today over the past %d days. Opens the prediction details.", comment: "Home chart accessibility label (1: number of days)"), model.historyDays))
             .accessibilityAddTraits(.isButton)
@@ -910,29 +1015,65 @@ struct HomeGlucoseChartView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Press and hold, then drag, to scrub; a quick tap still opens the prediction details.
-    /// A plain swipe isn't captured, so it scrolls the screen as usual.
-    private func scrubGesture(proxy: ChartProxy, plot: CGRect, window: ClosedRange<Date>) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.25)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .updating($pressActive) { value, state, _ in
-                if case .second(true, _) = value { state = true }
+    /// Press and hold, then drag, to read values; a quick tap opens the prediction details.
+    private func handleScrub(_ phase: HomeChartGestureView.Phase, x: CGFloat, proxy: ChartProxy, plot: CGRect) {
+        switch phase {
+        case .began, .changed:
+            if !scrubbing {
+                scrubbing = true
+                model.onScrubbingChange(true)
             }
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                if !scrubbing {
-                    scrubbing = true
-                    model.onScrubbingChange(true)
-                }
-                if let drag = drag {
-                    let x = min(max(drag.location.x - plot.minX, 0), plot.width)
-                    if let date: Date = proxy.value(atX: x) {
-                        scrubDate = min(max(date, window.lowerBound), window.upperBound)
-                    }
-                }
+            let window = model.chartWindow
+            let px = min(max(x - plot.minX, 0), plot.width)
+            if let date: Date = proxy.value(atX: px) {
+                scrubDate = min(max(date, window.lowerBound), window.upperBound)
             }
-            .onEnded { _ in endScrub() }
-            .exclusively(before: TapGesture().onEnded { model.onChartTap() })
+        case .ended:
+            endScrub()
+        }
+    }
+
+    /// Two fingers zoom time only, around the point between them, and move it as they slide.
+    private func handlePinch(_ phase: HomeChartGestureView.Phase, scale: CGFloat, x: CGFloat, plot: CGRect) {
+        guard plot.width > 0 else { return }
+        switch phase {
+        case .began:
+            endScrub()
+            beginInteraction()
+            withAnimation(.easeOut(duration: 0.15)) { zooming = true }
+            model.onScrubbingChange(true)
+        case .changed:
+            let fraction = min(max((x - plot.minX) / plot.width, 0), 1)
+            model.zoom(by: Double(scale), aroundFraction: Double(fraction))
+        case .ended:
+            withAnimation(.easeOut(duration: 0.25)) { zooming = false }
+            model.onScrubbingChange(false)
+            model.saveZoom()
+            endInteraction()
+        }
+    }
+
+    /// A sideways drag moves through time; the chart keeps gliding briefly after a flick.
+    private func handlePan(_ phase: HomeChartGestureView.Phase, dx: CGFloat, plot: CGRect) {
+        guard plot.width > 0 else { return }
+        switch phase {
+        case .began:
+            endScrub()
+            beginInteraction()
+        case .changed:
+            model.pan(byFraction: Double(dx / plot.width))
+        case .ended:
+            endInteraction()
+        }
+    }
+
+    private func beginInteraction() {
+        if heldYDomain == nil { heldYDomain = model.yDomain }
+    }
+
+    private func endInteraction() {
+        guard !zooming else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { heldYDomain = nil }
     }
 
     private func endScrub() {
@@ -940,6 +1081,37 @@ struct HomeGlucoseChartView: View {
         scrubbing = false
         scrubDate = nil
         model.onScrubbingChange(false)
+    }
+
+    /// How much time is on screen: "45 min", "1.5 h", "6 h", "30 h".
+    private var spanText: String {
+        let hours = model.span / 3600
+        if hours < 1.25 {
+            return String(format: NSLocalizedString("%d min", comment: "Home chart time span (1: minutes)"), Int((hours * 60 / 5).rounded() * 5))
+        }
+        let rounded = hours < 6 ? (hours * 2).rounded() / 2 : hours.rounded()
+        let text = rounded.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(rounded)) : String(format: "%.1f", rounded)
+        return String(format: NSLocalizedString("%@ h", comment: "Home chart time span (1: hours)"), text)
+    }
+
+    /// Shown when you've scrolled away from now; brings it back.
+    private var nowButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.35)) { model.showNow() }
+        } label: {
+            HStack(spacing: 4) {
+                if model.start > 0 { Image(systemName: "chevron.left") }
+                Text(NSLocalizedString("Now", comment: "Home chart button: scroll back to the current time"))
+                if model.start <= 0 { Image(systemName: "chevron.right") }
+            }
+            .homeStyle(.label)
+            .foregroundColor(HomeTheme.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(HomeTheme.card).shadow(color: Color.black.opacity(0.12), radius: 8, y: 3))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func readoutBubble(_ r: Readout) -> some View {
@@ -975,15 +1147,17 @@ struct HomeGlucoseChartView: View {
         )
     }
 
-    /// Every second whole hour in the window, skipping any within 25 minutes of either edge so
-    /// no label is cut off where the chart meets the card edge.
+    /// Whole hours at a stride that keeps about three or four labels at any zoom, skipping any
+    /// near either edge so no label is cut off where the chart meets the screen edge.
     private func xTicks(_ window: ClosedRange<Date>) -> [Date] {
         let calendar = Calendar.current
-        let margin: TimeInterval = 25 * 60
+        let spanHours = window.upperBound.timeIntervalSince(window.lowerBound) / 3600
+        let stride = [1, 2, 3, 4, 6, 8, 12].first { spanHours / Double($0) <= 4 } ?? 12
+        let margin: TimeInterval = min(25 * 60, spanHours * 3600 * 0.07)
         guard var hour = calendar.dateInterval(of: .hour, for: window.lowerBound)?.end else { return [] }
         var ticks: [Date] = []
         while hour < window.upperBound {
-            if calendar.component(.hour, from: hour) % 2 == 0,
+            if calendar.component(.hour, from: hour) % stride == 0,
                hour.timeIntervalSince(window.lowerBound) >= margin,
                window.upperBound.timeIntervalSince(hour) >= margin {
                 ticks.append(hour)
@@ -995,7 +1169,7 @@ struct HomeGlucoseChartView: View {
 
     /// Two or three round values inside the y range (away from its edges) for the inside labels.
     private var yTicks: [Double] {
-        let domain = model.yDomain
+        let domain = yDomain
         let span = domain.upperBound - domain.lowerBound
         guard span > 0 else { return [] }
         let steps: [Double] = model.unit == .milligramsPerDeciliter ? [20, 25, 50, 100, 200] : [1, 2, 3, 5, 10]
@@ -1054,6 +1228,150 @@ struct HomeGlucoseChartView: View {
         }
         .padding(2)
         .background(Capsule().fill(HomeTheme.chipNeutral))
+    }
+}
+
+// MARK: - Chart gestures
+
+/// The chart's touch handling, in UIKit because SwiftUI can't let a sideways drag give way to
+/// the screen's vertical scroll, or follow the point between two fingers as a pinch moves.
+/// - Tap: opens the prediction details.
+/// - Press and hold, then drag: reads values.
+/// - Pinch: zooms time around the fingers (and two fingers sliding move through time).
+/// - Sideways drag: moves through time, gliding on after a flick. Up/down drags scroll the screen.
+struct HomeChartGestureView: UIViewRepresentable {
+    enum Phase { case began, changed, ended }
+
+    var onTap: () -> Void
+    /// x in this view's coordinates.
+    var onScrub: (Phase, CGFloat) -> Void
+    /// Scale since the last call (>1 = fingers apart) and the x between the fingers.
+    var onPinch: (Phase, CGFloat, CGFloat) -> Void
+    /// Points moved since the last call (positive = right).
+    var onPan: (Phase, CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let c = context.coordinator
+        c.parent = self
+
+        let tap = UITapGestureRecognizer(target: c, action: #selector(Coordinator.tap(_:)))
+        let press = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.press(_:)))
+        press.minimumPressDuration = 0.25
+        let pinch = UIPinchGestureRecognizer(target: c, action: #selector(Coordinator.pinch(_:)))
+        let pan = UIPanGestureRecognizer(target: c, action: #selector(Coordinator.pan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = c
+        [tap, press, pinch, pan].forEach(view.addGestureRecognizer)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.stopGlide(notify: false)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: HomeChartGestureView?
+        private var lastPinchX: CGFloat = 0
+        private var glide: CADisplayLink?
+        private var glideVelocity: CGFloat = 0
+
+        @objc func tap(_ g: UITapGestureRecognizer) {
+            if g.state == .ended { stopGlide(); parent?.onTap() }
+        }
+
+        @objc func press(_ g: UILongPressGestureRecognizer) {
+            let x = g.location(in: g.view).x
+            switch g.state {
+            case .began: stopGlide(); parent?.onScrub(.began, x)
+            case .changed: parent?.onScrub(.changed, x)
+            case .ended, .cancelled, .failed: parent?.onScrub(.ended, x)
+            default: break
+            }
+        }
+
+        @objc func pinch(_ g: UIPinchGestureRecognizer) {
+            let x = g.location(in: g.view).x
+            switch g.state {
+            case .began:
+                stopGlide()
+                lastPinchX = x
+                g.scale = 1
+                parent?.onPinch(.began, 1, x)
+            case .changed:
+                // With one finger lifted the location jumps, so only follow while both are down.
+                if g.numberOfTouches >= 2 {
+                    parent?.onPan(.changed, x - lastPinchX)
+                    parent?.onPinch(.changed, g.scale, x)
+                }
+                lastPinchX = x
+                g.scale = 1
+            case .ended, .cancelled, .failed:
+                parent?.onPinch(.ended, 1, x)
+            default: break
+            }
+        }
+
+        @objc func pan(_ g: UIPanGestureRecognizer) {
+            guard let view = g.view else { return }
+            switch g.state {
+            case .began:
+                stopGlide(notify: false)
+                parent?.onPan(.began, 0)
+                fallthrough
+            case .changed:
+                parent?.onPan(.changed, g.translation(in: view).x)
+                g.setTranslation(.zero, in: view)
+            case .ended:
+                startGlide(velocity: g.velocity(in: view).x)
+            case .cancelled, .failed:
+                parent?.onPan(.ended, 0)
+            default: break
+            }
+        }
+
+        // Keeps moving after a flick and slows down like a scroll view does.
+        private func startGlide(velocity: CGFloat) {
+            guard abs(velocity) > 80 else { parent?.onPan(.ended, 0); return }
+            glideVelocity = velocity
+            let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+            link.add(to: .main, forMode: .common)
+            glide = link
+        }
+
+        @objc private func step(_ link: CADisplayLink) {
+            let dt = CGFloat(link.targetTimestamp - link.timestamp)
+            parent?.onPan(.changed, glideVelocity * dt)
+            glideVelocity *= pow(0.135, dt)   // UIScrollView's normal deceleration
+            if abs(glideVelocity) < 20 { stopGlide() }
+        }
+
+        func stopGlide(notify: Bool = true) {
+            guard let link = glide else { return }
+            link.invalidate()
+            glide = nil
+            if notify { parent?.onPan(.ended, 0) }
+        }
+
+        /// The sideways drag only starts when the finger moves more across than up or down.
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let pan = g as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y)
+        }
+
+        /// The screen's scroll waits for the sideways drag to decline, so the two never fight.
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let scroll = other.view as? UIScrollView else { return false }
+            return other === scroll.panGestureRecognizer
+        }
     }
 }
 

@@ -663,6 +663,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
         let reloadGroup = DispatchGroup()
         var glucoseSamples: [StoredGlucoseSample]?
+        var homeGlucose: [StoredGlucoseSample]?
         var predictedGlucoseValues: [GlucoseValue]?
         var iobValues: [InsulinValue]?
         var doseEntries: [DoseEntry]?
@@ -733,6 +734,21 @@ final class StatusTableViewController: LoopChartsTableViewController {
                     glucoseSamples = nil
                 case .success(let samples):
                     glucoseSamples = samples
+                }
+                reloadGroup.leave()
+            }
+
+            // The home chart has its own, rolling window: as far back as the widest zoom, whatever
+            // the legacy charts' start (which is set from screen width and only reaches ~1 h back on a phone).
+            reloadGroup.enter()
+            let homeStart = Date(timeIntervalSinceNow: -HomeViewModel.maxPast)
+            deviceManager.glucoseStore.getGlucoseSamples(start: homeStart, end: nil) { (result) -> Void in
+                switch result {
+                case .failure(let error):
+                    self.log.error("Failure getting home glucose samples: %{public}@", String(describing: error))
+                    homeGlucose = nil
+                case .success(let samples):
+                    homeGlucose = samples
                 }
                 reloadGroup.leave()
             }
@@ -810,8 +826,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 self.statusChartsPredictedValues = []
             }
 
-            if let glucoseSamples = glucoseSamples {
-                self.homeGlucoseSamples = glucoseSamples
+            if let homeGlucose = homeGlucose {
+                self.homeGlucoseSamples = homeGlucose
             }
             self.updateHomeGlucose()
 
