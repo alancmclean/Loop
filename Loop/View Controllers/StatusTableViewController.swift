@@ -1035,12 +1035,20 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }
 
     /// Loads the selected number of past days from Health (cached for the day; cheap to call).
+    /// What usually happens next from here: matched against your past readings whenever a new one arrives.
     private func refreshHomeHistory() {
         let model = homeModel
-        let days = model.historyDays
-        homeHistory.load(days: days, unit: model.unit) { [weak model] days, history in
-            guard let model = model, model.historyDays == days, model.history != history else { return }
-            model.history = history
+        let recent = homeGlucoseSamples
+            .map { AOGlucosePoint(date: $0.startDate, mgdl: $0.quantity.doubleValue(for: .milligramsPerDeciliter)) }
+            .sorted { $0.date < $1.date }
+        // Nothing to match if the latest reading is stale.
+        guard let last = recent.last, Date().timeIntervalSince(last.date) < 15 * 60 else {
+            if model.outcome != nil { model.outcome = nil }
+            return
+        }
+        homeHistory.outcome(recent: recent, unit: model.unit) { [weak model] outcome in
+            guard let model = model, model.outcome != outcome else { return }
+            model.outcome = outcome
         }
     }
 

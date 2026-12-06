@@ -45,6 +45,7 @@ final class HomeScreenshotTests: XCTestCase {
             let model = Self.sampleModel(unit: scenario.unit, bolus: scenario.bolus, historyDays: scenario.historyDays)
             let screen = HomeScreenshotScreen(model: model)
                 .environment(\.colorScheme, scenario.scheme)
+                .environment(\.homeStaticRender, true)
             let renderer = ImageRenderer(content: screen)
             renderer.scale = 3
             let image = try XCTUnwrap(renderer.uiImage, "Couldn't render \(scenario.name)")
@@ -97,7 +98,6 @@ final class HomeScreenshotTests: XCTestCase {
             }
         }
         past.sort { $0.date < $1.date }
-        model.history = HomeHistory.build(points: past, days: historyDays, window: HomeViewModel.chartWindow(now: now), convert: convert)
 
         // Today: the last 3 hours running a little above typical, rising now.
         var today: [HomeChartPoint] = []
@@ -122,6 +122,14 @@ final class HomeScreenshotTests: XCTestCase {
                                   value: convert(mgdl + 25 * sin(t * .pi * 0.8) - 40 * t * t))
         }
         model.targetRange = convert(100)...convert(120)
+
+        // Usually next: matched against the sample past days.
+        let recent = model.glucose
+            .map { AOGlucosePoint(date: $0.date, mgdl: HKQuantity(unit: unit, doubleValue: $0.value).doubleValue(for: .milligramsPerDeciliter)) }
+            .sorted { $0.date < $1.date }
+        if let situation = HomeOutcome.situation(from: recent) {
+            model.outcome = HomeOutcome.build(points: past, situation: situation, convert: convert)
+        }
 
         model.bolus = bolus
         model.lastBolus = HomeLastBolus(units: 4.5, date: now.addingTimeInterval(-95 * 60))

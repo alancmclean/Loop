@@ -3,7 +3,7 @@
 //  LoopTests
 //
 //  Checks the numbers the home screen derives itself: the insulin-today comparison with a
-//  typical day, the past-days glucose bands on the chart, the chart's y range, and the
+//  typical day, "usually next" from moments like now, the chart's y range, and the
 //  zoom/scroll viewport.
 //
 
@@ -107,81 +107,147 @@ final class HomeStatsTests: XCTestCase {
         XCTAssertEqual(totals[0], 4, accuracy: 1e-9)
     }
 
-    // MARK: - Past-days glucose bands
+    // MARK: - Usually next
 
-    /// One reading per day at `minute` past the window start, for each value (day 1 gets values[0]).
-    private func points(window: ClosedRange<Date>, minute: Double, values: [Double]) -> [AOGlucosePoint] {
-        values.enumerated().map { i, v in
-            let dayStart = calendar.date(byAdding: .day, value: -(i + 1), to: window.lowerBound)!
-            return AOGlucosePoint(date: dayStart.addingTimeInterval(minute * 60), mgdl: v)
-        }.sorted { $0.date < $1.date }
+    private let base = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    /// One day of 5-minute readings: 120 for an hour, falling 2 mg/dL/min to 70 at minute 85,
+    /// then rising 1.5 mg/dL/min until `rebound`. So at minute 80 it reads 80 and is falling 2/min.
+    private func lowDay(_ d: Int, rebound: Double = 190, minutes: Int = 400) -> [AOGlucosePoint] {
+        let start = base.addingTimeInterval(Double(d) * 86400)
+        return stride(from: 0, through: minutes, by: 5).map { m in
+            let m = Double(m)
+            let g = m < 60 ? 120 : m <= 85 ? 120 - 2 * (m - 60) : min(rebound, 70 + 1.5 * (m - 85))
+            return AOGlucosePoint(date: start.addingTimeInterval(m * 60), mgdl: g)
+        }
     }
 
-    func testHistoryPercentiles() throws {
-        let window = date(2026, 12, 6, 6, 0)...date(2026, 12, 6, 12, 0)
-        let pts = points(window: window, minute: 5, values: [100, 110, 120, 130, 140])
-        let history = HomeHistory.build(points: pts, days: 5, window: window, calendar: calendar) { $0 }
-        XCTAssertEqual(history.bins.count, 1)
-        let bin = try XCTUnwrap(history.bins.first)
-        XCTAssertEqual(bin.median, 120, accuracy: 1e-9)
-        XCTAssertEqual(bin.lowerQuartile, 110, accuracy: 1e-9)
-        XCTAssertEqual(bin.upperQuartile, 130, accuracy: 1e-9)
-        XCTAssertEqual(bin.low, 104, accuracy: 1e-9)    // 10th percentile, interpolated
-        XCTAssertEqual(bin.high, 136, accuracy: 1e-9)   // 90th percentile, interpolated
-        XCTAssertEqual(history.band, 104...136)
+    /// One day flat at `level`.
+    private func flatDay(_ d: Int, level: Double, minutes: Int = 400) -> [AOGlucosePoint] {
+        let start = base.addingTimeInterval(Double(d) * 86400)
+        return stride(from: 0, through: minutes, by: 5).map { AOGlucosePoint(date: start.addingTimeInterval(Double($0) * 60), mgdl: level) }
     }
 
-    func testHistoryBinIsCentredInItsSlot() throws {
-        let window = date(2026, 12, 6, 6, 0)...date(2026, 12, 6, 12, 0)
-        // 25 minutes in → third 10-minute slot (20–30), centred at 25.
-        let pts = points(window: window, minute: 25, values: [100, 100, 100])
-        let history = HomeHistory.build(points: pts, days: 3, window: window, calendar: calendar) { $0 }
-        let bin = try XCTUnwrap(history.bins.first)
-        XCTAssertEqual(bin.date, window.lowerBound.addingTimeInterval(25 * 60))
-        XCTAssertNotNil(history.bin(near: window.lowerBound.addingTimeInterval(21 * 60)))
-        XCTAssertNil(history.bin(near: window.lowerBound.addingTimeInterval(40 * 60)))
+    private var now: Date { base.addingTimeInterval(60 * 86400) }
+
+    func testSituationRateUsesReadingAbout15MinutesBefore() throws {
+        let recent = stride(from: -30, through: 0, by: 5).map { m in
+            AOGlucosePoint(date: now.addingTimeInterval(Double(m) * 60), mgdl: 100 + 2 * Double(m))
+        }
+        let s = try XCTUnwrap(HomeOutcome.situation(from: recent))
+        XCTAssertEqual(s.mgdl, 100, accuracy: 1e-9)
+        XCTAssertEqual(s.rate, 2, accuracy: 1e-9)   // rising 2 mg/dL per minute
+        XCTAssertEqual(s.date, now)
+        // Readings only 5 minutes apart with nothing 10–20 minutes back: no rate yet.
+        XCTAssertNil(HomeOutcome.situation(from: Array(recent.suffix(2))))
     }
 
-    func testHistoryCountsEachDayOnceInASlot() throws {
-        let window = date(2026, 12, 6, 6, 0)...date(2026, 12, 6, 12, 0)
-        var pts = points(window: window, minute: 2, values: [100, 150, 150])
-        // Day 1 has a second reading in the same slot; its two readings average to 150.
-        let day1 = calendar.date(byAdding: .day, value: -1, to: window.lowerBound)!
-        pts.append(AOGlucosePoint(date: day1.addingTimeInterval(7 * 60), mgdl: 200))
+    func testValueInterpolatesButNotAcrossGaps() {
+        let pts = [AOGlucosePoint(date: now, mgdl: 100),
+                   AOGlucosePoint(date: now.addingTimeInterval(10 * 60), mgdl: 120),
+                   AOGlucosePoint(date: now.addingTimeInterval(40 * 60), mgdl: 200)]
+        XCTAssertEqual(HomeOutcome.value(at: now.addingTimeInterval(5 * 60), in: pts) ?? -1, 110, accuracy: 1e-9)
+        XCTAssertEqual(HomeOutcome.value(at: now, in: pts) ?? -1, 100, accuracy: 1e-9)
+        XCTAssertNil(HomeOutcome.value(at: now.addingTimeInterval(25 * 60), in: pts))   // 30-minute gap
+        XCTAssertNil(HomeOutcome.value(at: now.addingTimeInterval(50 * 60), in: pts))   // after the data
+    }
+
+    func testFallingLowShowsUsualReboundAndIgnoresOtherSituations() throws {
+        var pts = (1...8).flatMap { lowDay($0) }
+        // Also at 80 but flat, or rising: not the same situation, so these must not count.
+        pts += (11...18).flatMap { flatDay($0, level: 80) }
+        pts += (21...28).map { d -> [AOGlucosePoint] in
+            let start = base.addingTimeInterval(Double(d) * 86400)
+            return stride(from: 0, through: 400, by: 5).map { AOGlucosePoint(date: start.addingTimeInterval(Double($0) * 60), mgdl: 40 + Double($0) * 0.5) }
+        }.flatMap { $0 }
         pts.sort { $0.date < $1.date }
-        let history = HomeHistory.build(points: pts, days: 3, window: window, calendar: calendar) { $0 }
-        let bin = try XCTUnwrap(history.bins.first)
-        // Values are 150, 150, 150, not 100, 200, 150, 150.
-        XCTAssertEqual(bin.low, 150, accuracy: 1e-9)
-        XCTAssertEqual(bin.high, 150, accuracy: 1e-9)
+        let situation = HomeOutcome.Situation(date: now, mgdl: 80, rate: -2)
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: situation) { $0 })
+
+        XCTAssertEqual(outcome.episodes, 8)
+        XCTAssertEqual(outcome.bins.first?.date, now)
+        XCTAssertEqual(outcome.bins.first?.median ?? -1, 80, accuracy: 1e-9)
+        XCTAssertEqual(outcome.bins.count, 19)                                   // 0…180 min every 10
+        XCTAssertEqual(outcome.bins[1].median, 77.5, accuracy: 1e-9)             // +10 min: down to 70, then up 1.5 × 5
+        guard case .rises(let to, let after) = outcome.tendency else { return XCTFail("expected a rise, got \(outcome.tendency)") }
+        XCTAssertEqual(to, 190, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(after, 90 * 60)
     }
 
-    func testHistoryNeedsEnoughDaysPerSlot() {
-        let window = date(2026, 12, 6, 6, 0)...date(2026, 12, 6, 12, 0)
-        // Over 30 days a slot needs readings on at least 7 (a quarter) to be shown.
-        let six = points(window: window, minute: 5, values: Array(repeating: 120, count: 6))
-        XCTAssertTrue(HomeHistory.build(points: six, days: 30, window: window, calendar: calendar) { $0 }.bins.isEmpty)
-        let seven = points(window: window, minute: 5, values: Array(repeating: 120, count: 7))
-        XCTAssertEqual(HomeHistory.build(points: seven, days: 30, window: window, calendar: calendar) { $0 }.bins.count, 1)
-        // Short periods still need at least 3.
-        let two = points(window: window, minute: 5, values: [120, 120])
-        XCTAssertTrue(HomeHistory.build(points: two, days: 4, window: window, calendar: calendar) { $0 }.bins.isEmpty)
+    func testPathsAreShiftedToStartAtNow() throws {
+        let pts = (1...8).flatMap { lowDay($0) }
+        // 84 is within the level tolerance of the past 80s; each path keeps its shape, moved up 4.
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 84, rate: -2)) { $0 })
+        XCTAssertEqual(outcome.bins.first?.median ?? -1, 84, accuracy: 1e-9)
+        XCTAssertEqual(outcome.bins.last?.median ?? -1, 194, accuracy: 1e-9)
     }
 
-    func testHistoryIgnoresDaysBeyondPeriod() throws {
-        let window = date(2026, 12, 6, 6, 0)...date(2026, 12, 6, 12, 0)
-        // Days 1–3 at 100; day 4 at 300 is outside a 3-day period.
-        let pts = points(window: window, minute: 5, values: [100, 100, 100, 300])
-        let bin = try XCTUnwrap(HomeHistory.build(points: pts, days: 3, window: window, calendar: calendar) { $0 }.bins.first)
-        XCTAssertEqual(bin.high, 100, accuracy: 1e-9)
+    func testBandsArePercentilesAcrossEpisodes() throws {
+        // Rebounds to 150, 160, … 220.
+        let pts = (1...8).flatMap { lowDay($0, rebound: 140 + Double($0) * 10) }
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2)) { $0 })
+        let last = try XCTUnwrap(outcome.bins.last)
+        XCTAssertEqual(last.median, 185, accuracy: 1e-9)          // (180 + 190) / 2
+        XCTAssertEqual(last.lowerQuartile, 167.5, accuracy: 1e-9)
+        XCTAssertEqual(last.upperQuartile, 202.5, accuracy: 1e-9)
+        XCTAssertEqual(last.low, 157, accuracy: 1e-9)             // 10th percentile, interpolated
+        XCTAssertEqual(last.high, 213, accuracy: 1e-9)            // 90th percentile, interpolated
     }
 
-    func testHistoryConvertsUnits() throws {
-        let window = date(2026, 12, 6, 6, 0)...date(2026, 12, 6, 12, 0)
-        let pts = points(window: window, minute: 5, values: [180, 180, 180])
+    func testNeedsSixEpisodes() {
+        let five = (1...5).flatMap { lowDay($0) }
+        XCTAssertNil(HomeOutcome.build(points: five, situation: .init(date: now, mgdl: 80, rate: -2)) { $0 })
+        let six = (1...6).flatMap { lowDay($0) }
+        XCTAssertNotNil(HomeOutcome.build(points: six, situation: .init(date: now, mgdl: 80, rate: -2)) { $0 })
+    }
+
+    func testWidensMatchWhenTooFewAreClose() throws {
+        // Past lows fell at 2/min; now is falling 2.6/min, outside the normal 0.5 tolerance
+        // but inside the 1.5× widened one.
+        let pts = (1...8).flatMap { lowDay($0) }
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2.6)) { $0 })
+        XCTAssertEqual(outcome.episodes, 8)
+        // Beyond twice the tolerance (1.0): no match at all.
+        XCTAssertNil(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -3.2)) { $0 })
+    }
+
+    func testLongStretchAtOneLevelCountsOnce() throws {
+        // Seven days each flat at 80 for hours: seven episodes, not hundreds of matching readings.
+        let pts = (1...7).flatMap { flatDay($0, level: 80) }
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: 0)) { $0 })
+        XCTAssertEqual(outcome.episodes, 7)
+        XCTAssertEqual(outcome.tendency, .steady)
+    }
+
+    func testStopsWhereTooFewPathsHaveData() throws {
+        // Readings end at minute 200, so paths from minute 80 have data for 120 minutes.
+        let pts = (1...8).flatMap { lowDay($0, minutes: 200) }
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2)) { $0 })
+        XCTAssertEqual(outcome.bins.count, 13)   // 0…120 min
+    }
+
+    func testHighThatUsuallyDropsTooFar() throws {
+        // From 250 falling 1/min, past days kept dropping to 75 (an overcorrection).
+        let pts = (1...8).flatMap { d -> [AOGlucosePoint] in
+            let start = base.addingTimeInterval(Double(d) * 86400)
+            return stride(from: 0, through: 400, by: 5).map { m in
+                AOGlucosePoint(date: start.addingTimeInterval(Double(m) * 60), mgdl: max(75, 280 - Double(m)))
+            }
+        }
+        // 250 is at minute 30.
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 250, rate: -1)) { $0 })
+        guard case .falls(let to, let after) = outcome.tendency else { return XCTFail("expected a fall, got \(outcome.tendency)") }
+        XCTAssertEqual(to, 75, accuracy: 1e-9)
+        XCTAssertEqual(after, 180 * 60, accuracy: 1e-9)   // 250 → 75 takes 175 min; first step at or past it is 180
+    }
+
+    func testConvertsToDisplayUnit() throws {
+        let pts = (1...8).flatMap { lowDay($0) }
         let mmol: (Double) -> Double = { HKQuantity(unit: .milligramsPerDeciliter, doubleValue: $0).doubleValue(for: .millimolesPerLiter) }
-        let bin = try XCTUnwrap(HomeHistory.build(points: pts, days: 3, window: window, calendar: calendar, convert: mmol).bins.first)
-        XCTAssertEqual(bin.median, 9.99, accuracy: 0.02)
+        let outcome = try XCTUnwrap(HomeOutcome.build(points: pts, situation: .init(date: now, mgdl: 80, rate: -2), convert: mmol))
+        XCTAssertEqual(outcome.bins.last?.median ?? -1, 10.55, accuracy: 0.02)   // 190 mg/dL
+        guard case .rises(let to, _) = outcome.tendency else { return XCTFail() }
+        XCTAssertEqual(to, 10.55, accuracy: 0.02)
     }
 
     // MARK: - Chart y range
