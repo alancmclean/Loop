@@ -13,6 +13,14 @@ import SwiftUI
 import HealthKit
 
 public struct SettingsView: View {
+    @AppStorage(InsulinGoal.key) private var dailyInsulinGoal: Double = 0
+
+    private var dailyInsulinGoalText: String {
+        dailyInsulinGoal > 0
+            ? String(format: NSLocalizedString("%.1f U a day, shown on the insulin chart", comment: "Settings: daily insulin goal summary (1: units)"), dailyInsulinGoal)
+            : NSLocalizedString("Off", comment: "Settings: daily insulin goal is off")
+    }
+
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
     @Environment(\.dismissAction) private var dismiss
     @Environment(\.appName) private var appName
@@ -294,6 +302,13 @@ extension SettingsView {
                                 imageView: Image(systemName: "waveform.path.ecg").resizable().scaledToFit().foregroundColor(.accentColor).frame(width: 40, height: 40),
                                 label: NSLocalizedString("Adaptive Adjustments", comment: "Title text for button to adaptive override settings"),
                                 descriptiveText: NSLocalizedString("Exercise, sleep, site & stress", comment: "Descriptive text for adaptive override settings"))
+                }
+                NavigationLink(destination: DailyInsulinGoalView()) {
+                    LargeButton(action: { },
+                                includeArrow: false,
+                                imageView: Image(systemName: "target").resizable().scaledToFit().foregroundColor(.accentColor).frame(width: 40, height: 40),
+                                label: NSLocalizedString("Daily Insulin Goal", comment: "Title text for button to daily insulin goal settings"),
+                                descriptiveText: dailyInsulinGoalText)
                 }
                 NavigationLink(destination: WeeklyReportsView(manager: adaptiveOverrideManager)) {
                     LargeButton(action: { },
