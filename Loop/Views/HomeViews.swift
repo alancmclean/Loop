@@ -927,6 +927,7 @@ struct HomeGlucoseChartView: View {
     /// The y range is held still while pinching or dragging, so only time moves; it settles
     /// to fit what's on screen when your fingers lift.
     @State private var heldYDomain: ClosedRange<Double>?
+    @Environment(\.homeStaticRender) private var staticRender
 
     private var yDomain: ClosedRange<Double> { heldYDomain ?? model.yDomain }
 
@@ -1081,12 +1082,14 @@ struct HomeGlucoseChartView: View {
                 GeometryReader { geo in
                     let plot = proxy.plotFrame.map { geo[$0] } ?? geo.frame(in: .local)
                     ZStack(alignment: .topLeading) {
+                        if !staticRender {
                         HomeChartGestureView(
                             onTap: { model.onChartTap() },
                             onScrub: { phase, x in handleScrub(phase, x: x, proxy: proxy, plot: plot) },
                             onPinch: { phase, scale, x in handlePinch(phase, scale: scale, x: x, plot: plot) },
                             onPan: { phase, dx in handlePan(phase, dx: dx, plot: plot) }
                         )
+                        }
                         if zooming {
                             Text(spanText)
                                 .homeStyle(.label)
@@ -1348,6 +1351,19 @@ struct HomeGlucoseChartView: View {
 }
 
 // MARK: - Chart gestures
+
+/// Set by the screenshot tests: ImageRenderer can't draw UIKit views, so the (invisible)
+/// gesture layer is left out there.
+private struct HomeStaticRenderKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var homeStaticRender: Bool {
+        get { self[HomeStaticRenderKey.self] }
+        set { self[HomeStaticRenderKey.self] = newValue }
+    }
+}
 
 /// The chart's touch handling, in UIKit because SwiftUI can't let a sideways drag give way to
 /// the screen's vertical scroll, or follow the point between two fingers as a pinch moves.

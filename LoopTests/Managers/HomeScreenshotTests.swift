@@ -45,6 +45,7 @@ final class HomeScreenshotTests: XCTestCase {
             let model = Self.sampleModel(unit: scenario.unit, bolus: scenario.bolus, historyDays: scenario.historyDays)
             let screen = HomeScreenshotScreen(model: model)
                 .environment(\.colorScheme, scenario.scheme)
+                .environment(\.homeStaticRender, true)
             let renderer = ImageRenderer(content: screen)
             renderer.scale = 3
             let image = try XCTUnwrap(renderer.uiImage, "Couldn't render \(scenario.name)")
