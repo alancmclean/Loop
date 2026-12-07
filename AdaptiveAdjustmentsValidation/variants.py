@@ -68,3 +68,6 @@ for _lv in range(1, 6):
     VARIANTS[f"oref_s{_lv}"] = v(alan=True, arms=["loop"], controller="oref", strength=_lv)
 VARIANTS["loop_auto"] = v(alan=True, arms=["loop"], autopilot=3)
 VARIANTS["oref_auto"] = v(alan=True, arms=["loop"], controller="oref", autopilot=3)
+# Looser step-up gate: lows under 3% (consensus limit is 4%), highs over 12%.
+VARIANTS["loop_auto2"] = v(alan=True, arms=["loop"], autopilot=3, pilot_kw={"low_up": 0.03, "high_up": 0.12})
+VARIANTS["oref_auto2"] = v(alan=True, arms=["loop"], controller="oref", autopilot=3, pilot_kw={"low_up": 0.03, "high_up": 0.12})

@@ -36,7 +36,7 @@ def simulate(name, seed, days, learn_days, arm, variant=None):
         ctl = LoopController(basal, isf, cr, max_bolus=variant.get("max_bolus", 10.0), **variant.get("loop", {}))
     import strength as S
     level = variant.get("strength") or variant.get("autopilot")
-    pilot = S.Autopilot(level) if variant.get("autopilot") else None
+    pilot = S.Autopilot(level, **variant.get("pilot_kw", {})) if variant.get("autopilot") else None
     if level:
         S.apply(ctl, level)
     level_days = []

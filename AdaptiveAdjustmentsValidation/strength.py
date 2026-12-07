@@ -31,7 +31,7 @@ DAY = 1440
 class Autopilot:
     """Once a day: step down after lows, step up slowly when highs persist and lows are rare."""
 
-    def __init__(self, level, lo=1, hi=5, low_down=0.04, very_low_down=0.01, low_up=0.02, high_up=0.15, hold_days=3):
+    def __init__(self, level, lo=1, hi=5, low_down=0.04, very_low_down=0.01, low_up=0.03, high_up=0.12, hold_days=3):
         self.level, self.lo, self.hi = level, lo, hi
         self.low_down, self.very_low_down, self.low_up, self.high_up = low_down, very_low_down, low_up, high_up
         self.hold_days = hold_days

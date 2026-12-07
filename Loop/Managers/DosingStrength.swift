@@ -240,7 +240,8 @@ extension Notification.Name {
 
 /// Once a day: one step down after too much time low; one step up, slowly, when highs persist
 /// and lows are rare. Limits from the international consensus on time in range (below 70 under
-/// 4%, below 54 under 1%); the highs limit is tighter than the consensus 25% on purpose.
+/// 4%, below 54 under 1%); stepping up needs highs over 12% (tighter than the consensus 25%)
+/// with lows under 3%.
 struct DosingStrengthTuner {
     struct Stats: Equatable {
         let inRange: Double
@@ -252,8 +253,8 @@ struct DosingStrengthTuner {
 
     var lowStepDown = 0.04
     var veryLowStepDown = 0.01
-    var lowStepUp = 0.02
-    var highStepUp = 0.15
+    var lowStepUp = 0.03
+    var highStepUp = 0.12
     var holdDays = 3.0
     var holdAfterStepDownDays = 7.0
     /// Needs this share of CGM readings in the window.

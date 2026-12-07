@@ -124,3 +124,36 @@ Strong learning roughly doubles the reduction in highs in Loop mode at the cost 
 reduction in lows (still below plain Loop; severe lows unchanged). In OpenAPS mode the time-of-day profile
 had been off; turning it on is the larger gain, mainly in lows. Only the time-of-day profile was simulated
 with OpenAPS, so other learned patterns stay off in OpenAPS mode.
+
+## Round 6: one dosing strength level with auto-tune (Dec 2026)
+`strength.py` (mirrors `Loop/Managers/DosingStrength.swift`). Instead of separate settings for dosing
+strategy, partial application, SMB, UAM, max SMB minutes, SMB delivery ratio, Dynamic ISF and the bolus
+calculator percentage, one level (1 Gentle … 5 Strong) sets all of them for the algorithm in use.
+Auto-tune moves the level once a day: down one after >4% of 3 days below 70 (or >1% below 54), up one
+when >12% of 3 days is above 180 with lows under 3% (3 and 7 days), at least 3 days between steps and a
+week after a step down. Same person-like world, plain controllers (adaptive layer off), 6 virtual adults,
+21 days with the last 14 evaluated. `variants.py`: `loop_s1…5`, `oref_s1…5`, `loop_auto`, `oref_auto`,
+`*_auto2` (the shipped thresholds; `strength.py` defaults now match `auto2`).
+
+| Loop | TIR | <70 | <54 | >180 |
+|---|---|---|---|---|
+| Plain Loop (40% automatic bolus) | 91.4 | 2.03 | 0.13 | 6.5 |
+| Level 1 Gentle | 91.0 | 1.59 | 0.10 | 7.4 |
+| Level 3 Balanced | 91.6 | 1.91 | 0.13 | 6.5 |
+| Level 5 Strong | 91.9 | 2.12 | 0.14 | 6.0 |
+| **Auto-tune (from 3)** | 91.6 | **1.73** | 0.12 | 6.7 |
+
+| OpenAPS | TIR | <70 | <54 | >180 |
+|---|---|---|---|---|
+| Plain OpenAPS (SMB, UAM, Dynamic ISF) | 90.7 | 3.23 | 0.33 | 6.0 |
+| Level 1 Gentle (no SMB) | 88.5 | 0.83 | 0.05 | 10.7 |
+| Level 3 Balanced | 89.5 | 4.21 | 0.47 | 6.3 |
+| Level 5 Strong | 90.3 | 4.35 | 0.50 | 5.3 |
+| **Auto-tune (from 3)** | 89.9 | **1.31** | 0.13 | 8.8 |
+
+Levels are ordered as intended in both modes (more strength: fewer highs, more lows). With Loop the spread
+is small; with OpenAPS turning SMB off (level 1) is a big step. Auto-tune spread the virtual patients across
+levels 1–5 and mainly cut lows (OpenAPS: −60%, severe lows −60%), at the cost of more time above 180.
+It can't tell lows caused by dosing from lows caused by exercise or food, so it sometimes steps down when
+that doesn't help (patient 6 with OpenAPS kept 2.2% lows at level 1). Short evaluation (14 days, still
+settling). Levels 2 and 4 were not run to completion.

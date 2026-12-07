@@ -194,7 +194,7 @@ struct DosingView: View {
 
     private var autoTuneSection: some View {
         Section(header: Text("Auto-tune"),
-                footer: Text("Checks your last few days every morning. Steps down one level when more than 4% of the time is below 70 (or 1% below 54). Steps up one level when more than 15% is above 180 and lows are rare, waiting at least 3 days between steps and a week after a step down. You get a notification each time.")) {
+                footer: Text("Checks your last few days every morning. Steps down one level when more than 4% of the time is below 70 (or 1% below 54). Steps up one level when more than 12% is above 180 and lows stay under 3%, waiting at least 3 days between steps and a week after a step down. You get a notification each time.")) {
             Toggle("Adjust strength for me", isOn: Binding(get: { viewModel.strength.autoTune }, set: { viewModel.setAutoTune($0) }))
             ForEach(viewModel.strength.changes.prefix(4)) { change in
                 VStack(alignment: .leading, spacing: 2) {
