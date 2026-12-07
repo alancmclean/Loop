@@ -202,6 +202,8 @@ final class HomeViewModel: ObservableObject {
     var onChartTap: () -> Void = {}
     var onInsulinTap: () -> Void = {}
     var onCarbsTap: () -> Void = {}
+    /// Tapped the bolus panel while delivering: the view controller asks to confirm, then cancels.
+    /// (The confirmation can't be a SwiftUI dialog: those don't present from a hosted table cell.)
     var onCancelBolus: () -> Void = {}
     var onResumeInsulin: () -> Void = {}
     /// True while a finger is scrubbing the chart (the screen stops scrolling meanwhile).
@@ -911,7 +913,6 @@ struct HomeHeroView: View {
 /// Beside the glucose number: the bolus being delivered (tap to cancel), or the last one.
 struct HomeBolusPanel: View {
     @ObservedObject var model: HomeViewModel
-    @State private var confirmingCancel = false
 
     private var isActive: Bool { model.bolus != .idle }
     private var isSuspended: Bool {
@@ -922,7 +923,7 @@ struct HomeBolusPanel: View {
     var body: some View {
         Button {
             switch model.bolus {
-            case .delivering: confirmingCancel = true
+            case .delivering: model.onCancelBolus()
             case .idle: model.onInsulinTap()
             case .suspended(let resuming): if !resuming { model.onResumeInsulin() }
             case .starting, .canceling: break
@@ -942,18 +943,6 @@ struct HomeBolusPanel: View {
         }
         .buttonStyle(.plain)
         .animation(.easeInOut(duration: 0.25), value: model.bolus)
-        .confirmationDialog(NSLocalizedString("Cancel this bolus?", comment: "Home bolus panel: cancel confirmation title"),
-                            isPresented: $confirmingCancel, titleVisibility: .visible) {
-            Button(NSLocalizedString("Cancel Bolus", comment: "Home bolus panel: confirm cancel"), role: .destructive) {
-                model.onCancelBolus()
-            }
-            Button(NSLocalizedString("Keep Delivering", comment: "Home bolus panel: dismiss cancel"), role: .cancel) {}
-        } message: {
-            if case .delivering(let delivered, let total) = model.bolus {
-                Text(String(format: NSLocalizedString("%1$@ of %2$@ U delivered so far.", comment: "Home bolus panel: cancel confirmation message (1: delivered units, 2: total units)"),
-                            model.formatUnits(delivered), model.formatUnits(total)))
-            }
-        }
         .accessibilityElement(children: .combine)
         .accessibilityHint(accessibilityHint)
     }
