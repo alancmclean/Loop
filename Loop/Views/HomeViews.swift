@@ -989,9 +989,19 @@ struct HomeBolusPanel: View {
                     .padding(.top, 6)
             }
         case .delivering(let delivered, let total):
-            Text(NSLocalizedString("Bolusing", comment: "Home bolus panel title while delivering"))
-                .homeStyle(.label)
-                .foregroundColor(HomeTheme.today)
+            // Same height as the idle panel, so the chart below doesn't jump when a bolus starts:
+            // the cancel mark sits beside the title instead of a "Tap to cancel" line.
+            HStack(alignment: .center, spacing: 4) {
+                Text(NSLocalizedString("Bolusing", comment: "Home bolus panel title while delivering"))
+                    .homeStyle(.label)
+                    .foregroundColor(HomeTheme.today)
+                Spacer(minLength: 0)
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundColor(HomeTheme.today)
+                    .accessibilityHidden(true)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(model.formatUnits(delivered))
                     .homeStyle(.value)
@@ -1004,14 +1014,8 @@ struct HomeBolusPanel: View {
                     .minimumScaleFactor(0.8)
             }
             .padding(.top, 6)
-            ProgressView(value: total > 0 ? min(delivered / total, 1) : 0)
-                .progressViewStyle(.linear)
-                .tint(HomeTheme.today)
-                .padding(.top, 6)
-            Text(NSLocalizedString("Tap to cancel", comment: "Home bolus panel: hint while delivering"))
-                .homeStyle(.caption)
-                .foregroundColor(HomeTheme.muted)
-                .padding(.top, 6)
+            HomeBolusProgressBar(fraction: total > 0 ? delivered / total : 0)
+                .padding(.top, 10)
         }
     }
 
@@ -1050,6 +1054,26 @@ struct HomeBolusPanel: View {
         case .suspended(resuming: false): return NSLocalizedString("Resumes insulin delivery", comment: "")
         default: return ""
         }
+    }
+}
+
+/// A soft rounded bar for bolus progress. Drawn in SwiftUI (not ProgressView) so it matches the
+/// panel's rounded shapes, eases between pump updates and shows up in the CI screenshots.
+struct HomeBolusProgressBar: View {
+    let fraction: Double
+
+    var body: some View {
+        let f = min(max(fraction, 0), 1)
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(HomeTheme.today.opacity(0.18))
+                Capsule().fill(HomeTheme.today)
+                    .frame(width: max(geo.size.height, geo.size.width * f))
+            }
+        }
+        .frame(height: 6)
+        .animation(.easeOut(duration: 0.4), value: f)
+        .accessibilityHidden(true)
     }
 }
 

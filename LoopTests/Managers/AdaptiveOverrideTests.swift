@@ -383,6 +383,88 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertTrue(signals(at: t0, ctx).contains(.justWoke))
     }
 
+    // MARK: Late night (t0 is 06:00 UTC)
+
+    /// Hourly step samples (stamped mid-hour) for hours relative to t0.
+    private func hourlySteps(_ hours: [Double], _ value: Double) -> [AOMetricSample] {
+        hours.map { AOMetricSample(date: m(30, from: h($0)), value: value) }
+    }
+
+    func testBedtimeFromSteps() {
+        // Up until 23:00, quiet 00:00-05:00, up at 06:00.
+        var steps = hourlySteps([-10, -9, -8, -7], 400)
+        steps += hourlySteps([0], 400)
+        let night = rules.nightFromSteps(steps, before: h(1), lookbackHours: 30)
+        XCTAssertEqual(night?.wake, h(0))
+        XCTAssertEqual(night?.bedtime, h(-6))
+        // Same wake as before the refactor.
+        XCTAssertEqual(rules.wakeFromSteps(steps, before: h(1)), h(0))
+    }
+
+    func testBedtimeSkipsBriefGetUp() {
+        // Up until 20:00, quiet 21:00-23:00, a short get-up at 00:00, quiet 01:00-05:00, up at 06:00.
+        var steps = hourlySteps([-12, -11, -10], 400)
+        steps += hourlySteps([-6], 120)
+        steps += hourlySteps([0], 400)
+        XCTAssertEqual(rules.nightFromSteps(steps, before: h(1), lookbackHours: 30)?.bedtime, h(-9))
+        // A real stretch of activity at midnight is a late night, not a get-up.
+        var busy = hourlySteps([-12, -11, -10], 400)
+        busy += hourlySteps([-6], 900)
+        busy += hourlySteps([0], 400)
+        XCTAssertEqual(rules.nightFromSteps(busy, before: h(1), lookbackHours: 30)?.bedtime, h(-5))
+    }
+
+    func testBedtimeUnknownWhenQuietRunsPastWindow() {
+        // Nothing but the wake-up hour in view: bedtime can't be told.
+        let steps = hourlySteps([0], 400)
+        let night = rules.nightFromSteps(steps, before: h(1), lookbackHours: 8)
+        XCTAssertEqual(night?.wake, h(0))
+        XCTAssertNil(night?.bedtime)
+        XCTAssertNil(rules.lastNight(before: h(1), context: AOContext(steps: steps)))
+    }
+
+    func testUsualBedtimeFromStepNights() {
+        // Nights before t0's day: active 20:00-22:00, asleep 23:00, up 07:00.
+        func nights(_ count: Int) -> [AOMetricSample] {
+            (1...count).flatMap { d -> [AOMetricSample] in
+                let dayStart = -6.0 - 24 * Double(d)
+                return hourlySteps([dayStart - 4, dayStart - 3, dayStart - 2], 400) + hourlySteps([dayStart + 7], 400)
+            }
+        }
+        let usual = rules.usualBedtime(context: AOContext(steps: nights(10)), before: t0)
+        XCTAssertEqual(usual ?? 0, 11 * 3600, accuracy: 1)   // 23:00 is 11 h after the noon before
+        XCTAssertNil(rules.usualBedtime(context: AOContext(steps: nights(5)), before: t0))   // too few nights
+    }
+
+    func testLateNightSignal() {
+        // Up until 00:00, asleep 01:00, up at 06:00 (t0). Usually in bed by 23:00.
+        var steps = hourlySteps([-9, -8, -7, -6], 400)
+        steps += hourlySteps([0], 400)
+        var ctx = AOContext(steps: steps)
+        XCTAssertFalse(signals(at: h(1), ctx).contains(.lateNight), "no usual bedtime yet: neutral")
+        ctx.usualBedtime = 11 * 3600
+        XCTAssertTrue(signals(at: h(1), ctx).contains(.lateNight))
+        XCTAssertEqual(rules.activeSignals(at: h(1), context: ctx)[.lateNight], h(0))
+        XCTAssertTrue(signals(at: h(7.5), ctx).contains(.lateNight))
+        XCTAssertFalse(signals(at: h(8.5), ctx).contains(.lateNight), "over 8 h after waking")
+        // An hour later than usual isn't a late night.
+        ctx.usualBedtime = 12 * 3600
+        XCTAssertFalse(signals(at: h(1), ctx).contains(.lateNight))
+    }
+
+    func testLateNightPrefersSleepData() {
+        let rawNights = rules.nights(from: [AOSleepInterval(start: h(-4), end: h(-0.5))])
+        XCTAssertEqual(rawNights.first?.bedtime, h(-4))
+        var ctx = AOContext(nights: rawNights)
+        ctx.usualBedtime = 11 * 3600   // 23:00; asleep at 02:00 here
+        XCTAssertTrue(signals(at: h(1), ctx).contains(.lateNight))
+    }
+
+    func testLateNightStartsNeutral() {
+        XCTAssertNil(AOPatternLearner.priors[.lateNight])
+        XCTAssertEqual(AOLearnedFactors.neutral.factor(for: .lateNight), 1.0)
+    }
+
     // MARK: Site failure
 
     func testSiteFailureDetected() {
