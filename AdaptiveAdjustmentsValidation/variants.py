@@ -45,3 +45,19 @@ VARIANTS.update({
     "alan_activity_noTarget_tod": v(alan=True, arms=["adaptive"], features={"ride_prep", "post_cap", "tod"}, ex_info="motion",
                                     prep_scale=0.75, no_targets=True, **V2),
 })
+
+# Heavier weighting of learned history (Dec 2026 experiment).
+NOW_LOOP = dict(alan=True, arms=["adaptive"], features={"ride_prep", "post_cap", "tod"}, ex_info="motion", prep_scale=0.75, no_targets=True)
+NOW_OREF = dict(alan=True, arms=["adaptive"], controller="oref", features={"ride_prep", "post_cap"}, ex_info="motion", prep_scale=0.75, no_targets=True)
+TOD_FAST = {"step_down": 0.04, "step_up": 0.03, "hi": 1.25, "lo": 0.6}
+TOD_FAST_HIGHS = dict(TOD_FAST, high_th=0.15)
+LEARN_STRONG = {"prior": 2.0}
+V2_STRONG = dict(V2, min_episodes=3)
+VARIANTS.update({
+    "now_loop": v(**NOW_LOOP, **V2),
+    "strong_tod": v(**NOW_LOOP, tod_kw=TOD_FAST, cfg={"max_scale": 1.3}, **V2),
+    "strong_all": v(**NOW_LOOP, tod_kw=TOD_FAST_HIGHS, learn_kw=LEARN_STRONG, cfg={"max_scale": 1.3}, **V2_STRONG),
+    "now_oref": v(**NOW_OREF, **V2),
+    "oref_tod": v(**dict(NOW_OREF, features={"ride_prep", "post_cap", "tod"}), **V2),
+    "oref_strong_tod": v(**dict(NOW_OREF, features={"ride_prep", "post_cap", "tod"}), tod_kw=TOD_FAST, cfg={"max_scale": 1.3}, **V2),
+})

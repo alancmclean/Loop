@@ -399,6 +399,27 @@ struct AOMealDetector {
 struct AOConfig: Codable, Equatable {
     enum Mode: String, Codable, CaseIterable { case suggest, automatic }
 
+    /// How strongly your own history moves dosing. Low protections (no increase while low or
+    /// falling, or with a suspected site problem; faster decreases) are the same at every strength.
+    enum LearningStrength: String, Codable, CaseIterable {
+        case standard
+        /// The time-of-day profile learns twice as fast, reaches further and treats an hour as
+        /// high-prone sooner; learned patterns are trusted with fewer examples; and the highest
+        /// total adjustment is at least 130%. Simulated (person-like world, 6 virtual adults):
+        /// time in range +1.84 points vs plain Loop (standard +1.23), above 180 −1.41 (−0.67),
+        /// below 70 −0.43 (−0.56), below 54 unchanged — see AdaptiveAdjustmentsValidation/README.md.
+        case strong
+
+        var todStepDown: Double { self == .strong ? 0.04 : 0.02 }
+        var todStepUp: Double { self == .strong ? 0.03 : 0.015 }
+        var todRange: ClosedRange<Double> { self == .strong ? 0.6...1.25 : 0.7...1.15 }
+        /// Share of an hour's readings above 180 that makes the hours before it get more insulin.
+        var todHighThreshold: Double { self == .strong ? 0.15 : 0.20 }
+        var patternShrinkage: Double { self == .strong ? 2.0 : 5.0 }
+        var patternMinEpisodes: Int { self == .strong ? 3 : 4 }
+        var minimumHighestScale: Double { self == .strong ? 1.3 : 1.0 }
+    }
+
     /// Hard limits no setting can exceed. The defaults below stay at 80–120%; you can widen
     /// them up to these in settings. (In simulation, widening to 50–150% cut lows slightly
     /// more but raised highs — see AdaptiveAdjustmentsValidation/README.md.)
@@ -453,10 +474,18 @@ struct AOConfig: Codable, Equatable {
     var stackingGuard = false
     /// Signals switched off by you, or automatically by the effectiveness check.
     var disabledSignals: Set<AOSignal> = []
+    /// Strong by default (Dec 2026): simulated better on time in range and highs, lows still
+    /// below plain Loop. Standard is the previous behaviour.
+    var learningStrength: LearningStrength = .strong
+    /// In OpenAPS mode, also apply the time-of-day profile (learned from where your lows and highs
+    /// happen), not just the activity adjustments. On by default: simulated with OpenAPS dosing,
+    /// time in range +1.75 points vs plain OpenAPS (activity only: +1.02), below 70 −0.72 (−0.01).
+    /// Other learned patterns stay off in OpenAPS mode (not simulated there).
+    var learnedPatternsInOpenAPS = true
 
     var effectiveRange: ClosedRange<Double> {
         let lo = min(max(minScale, Self.absoluteMinScale), 1.0)
-        let hi = max(min(maxScale, Self.absoluteMaxScale), 1.0)
+        let hi = max(min(max(maxScale, learningStrength.minimumHighestScale), Self.absoluteMaxScale), 1.0)
         return lo...hi
     }
 
@@ -496,6 +525,8 @@ struct AOConfig: Codable, Equatable {
         dampAutomaticBolusesAroundActivity = try c.decodeIfPresent(Bool.self, forKey: .dampAutomaticBolusesAroundActivity) ?? d.dampAutomaticBolusesAroundActivity
         postActivityBolusFactor = try c.decodeIfPresent(Double.self, forKey: .postActivityBolusFactor) ?? d.postActivityBolusFactor
         postActivityWindow = try c.decodeIfPresent(TimeInterval.self, forKey: .postActivityWindow) ?? d.postActivityWindow
+        learningStrength = try c.decodeIfPresent(LearningStrength.self, forKey: .learningStrength) ?? d.learningStrength
+        learnedPatternsInOpenAPS = try c.decodeIfPresent(Bool.self, forKey: .learnedPatternsInOpenAPS) ?? d.learnedPatternsInOpenAPS
     }
 }
 
@@ -701,7 +732,16 @@ struct AOTimeOfDayProfile: Codable, Equatable {
     var range: ClosedRange<Double> = 0.7...1.15
 
     func factor(at date: Date, calendar: Calendar = .current) -> Double {
-        factors[calendar.component(.hour, from: date)] ?? 1.0
+        let f = factors[calendar.component(.hour, from: date)] ?? 1.0
+        return min(max(f, range.lowerBound), range.upperBound)
+    }
+
+    /// Step sizes and limits for a learning strength (they aren't stored, so set before use).
+    mutating func apply(_ strength: AOConfig.LearningStrength) {
+        stepDown = strength.todStepDown
+        stepUp = strength.todStepUp
+        range = strength.todRange
+        highThreshold = strength.todHighThreshold
     }
 
     mutating func update(glucose: [AOGlucosePoint], now: Date, calendar: Calendar = .current) {

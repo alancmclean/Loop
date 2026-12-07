@@ -183,6 +183,16 @@ struct AdaptiveOverrideView: View {
             Stepper("Highest: \(pct(viewModel.config.effectiveRange.upperBound))",
                     value: Binding(get: { viewModel.config.maxScale }, set: { v in viewModel.update { $0.maxScale = v } }),
                     in: 1.0...AOConfig.absoluteMaxScale, step: 0.05)
+            Picker("Learning strength", selection: Binding(get: { viewModel.config.learningStrength }, set: { v in viewModel.update { $0.learningStrength = v } })) {
+                Text("Standard").tag(AOConfig.LearningStrength.standard)
+                Text("Strong").tag(AOConfig.LearningStrength.strong)
+            }
+            if viewModel.config.learningStrength == .strong {
+                Text("Strong: the time-of-day profile learns twice as fast, reaches 60–125% and responds to highs sooner; learned patterns need fewer examples; the highest total adjustment is at least 130%. Increases are still blocked when you're low or falling, or a site problem is suspected.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+            Toggle("Time-of-day profile in OpenAPS mode", isOn: Binding(get: { viewModel.config.learnedPatternsInOpenAPS }, set: { v in viewModel.update { $0.learnedPatternsInOpenAPS = v } }))
             Toggle("Detect rides and runs live (motion sensors)", isOn: Binding(get: { viewModel.config.useMotionDetection }, set: { v in viewModel.update { $0.useMotionDetection = v } }))
             Toggle("Prepare for the ride home (learned)", isOn: Binding(get: { viewModel.config.predictRideHome }, set: { v in viewModel.update { $0.predictRideHome = v } }))
             Toggle("Quiet-day adjustment (learned)", isOn: Binding(get: { viewModel.config.quietDayAdjustment }, set: { v in viewModel.update { $0.quietDayAdjustment = v } }))

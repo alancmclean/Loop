@@ -160,7 +160,7 @@ def simulate(name, seed, days, learn_days, arm, variant=None):
                     dl = [d for d in doses if d["t"] >= lstart - 240]
                     mls = A.detect_meals(gl, dl, **variant.get("meal", {}))
                     bk = A.build_buckets(gl, dl, ctx_until(t), lstart, t, rules, mls, meal_after=variant.get("meal_after", 180), activity=variant.get("activity", False))
-                    factors, eps = A.learn(bk, isf, priors=variant.get("priors"), min_episodes=variant.get("min_episodes", 3))
+                    factors, eps = A.learn(bk, isf, priors=variant.get("priors"), min_episodes=variant.get("min_episodes", 3), **variant.get("learn_kw", {}))
                     if variant.get("outcome") and t >= (learn_days + 3) * DAY:
                         since = [b for b in bk if b["start"] >= learn_days * DAY]
                         outcome_adj = A.outcome_adjust(since, outcome_adj)
@@ -190,7 +190,7 @@ def simulate(name, seed, days, learn_days, arm, variant=None):
                     if "ride_prep" in feats:
                         habits = A.ride_habits(visible_workouts(t), t)
                     if "tod" in feats:
-                        tod = A.update_tod_profile(tod, [x for x in cgm if x[0] >= t - 7 * DAY])
+                        tod = A.update_tod_profile(tod, [x for x in cgm if x[0] >= t - 7 * DAY], **variant.get("tod_kw", {}))
                 if "tod" in feats:
                     extra *= tod.get(hod, 1.0)
                 past_w = visible_workouts(t)
@@ -291,6 +291,6 @@ if __name__ == "__main__":
     pats = pats or [f"adult#{i:03d}" for i in range(1, 7)]
     arms = variant.get("arms", ["loop", "adaptive"])
     jobs = [(pn, 100 + i, days, learn, arm, variant) for i, pn in enumerate(pats) for arm in arms]
-    with Pool(2) as pool:
+    with Pool(int(os.environ.get("POOL", "2"))) as pool:
         res = pool.map(job, jobs)
     json.dump(res, open(out, "w"), indent=1)
