@@ -546,5 +546,55 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(c.minScale, 0.85)
         XCTAssertFalse(c.useAutosens)   // off by default; old settings never had it
         XCTAssertEqual(try JSONDecoder().decode(AOConfig.self, from: JSONEncoder().encode(c)), c)
+        XCTAssertEqual(c.learningStrength, .strong)     // stored settings from before pick up the new default
+        XCTAssertTrue(c.learnedPatternsInOpenAPS)
+    }
+
+    func testStrongLearningWidensHighestScale() {
+        var c = AOConfig()
+        c.learningStrength = .standard
+        XCTAssertEqual(c.effectiveRange.upperBound, 1.2, accuracy: 1e-9)
+        c.learningStrength = .strong
+        XCTAssertEqual(c.effectiveRange.upperBound, 1.3, accuracy: 1e-9)   // at least 130%
+        c.maxScale = 1.45
+        XCTAssertEqual(c.effectiveRange.upperBound, 1.45, accuracy: 1e-9)  // a higher own setting wins
+        c.maxScale = 2.0
+        XCTAssertEqual(c.effectiveRange.upperBound, AOConfig.absoluteMaxScale, accuracy: 1e-9)  // hard limit
+        XCTAssertEqual(c.effectiveRange.lowerBound, 0.8, accuracy: 1e-9)   // decreases unchanged
+        XCTAssertEqual(AOConfig.LearningStrength.strong.patternMinEpisodes, 3)
+        XCTAssertEqual(AOConfig.LearningStrength.standard.patternMinEpisodes, 4)
+    }
+
+    func testStrongLearningStillBlocksIncreasesWhenLow() {
+        var config = AOConfig()
+        config.enabled = true; config.mode = .automatic; config.learningStrength = .strong
+        var i = input([], [:], glucose: glucose(85, at: t0))
+        i.extraFactors = [(reason: "Time of day", factor: 1.25)]
+        let d = AODecisionEngine(config: config).decide(i)
+        if case .apply(let scale, _) = d { XCTAssertLessThanOrEqual(scale, 1.0) }
+    }
+
+    func testStrongTimeOfDayProfileLearnsFasterAndFurther() {
+        var g: [AOGlucosePoint] = []
+        var t = h(0)
+        var i = 0
+        while t < h(24 * 7) {
+            let hour = utc.component(.hour, from: t)
+            let v: Double = hour == 17 ? (i % 10 == 0 ? 60 : 110) : hour == 10 ? (i % 10 < 3 ? 200 : 120) : 120
+            g.append(AOGlucosePoint(date: t, mgdl: v)); t = m(5, from: t); i += 1
+        }
+        var p = AOTimeOfDayProfile()
+        p.apply(.strong)
+        p.update(glucose: g, now: h(24 * 7), calendar: utc)
+        XCTAssertEqual(p.factors[16] ?? 0, 0.96, accuracy: 0.0001)   // 4% down before lows (2% standard)
+        XCTAssertEqual(p.factors[9] ?? 0, 1.03, accuracy: 0.0001)    // 3% up before highs (1.5% standard)
+        for _ in 0..<50 { p.update(glucose: g, now: h(24 * 7), calendar: utc) }
+        XCTAssertEqual(p.factors[16] ?? 0, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(p.factors[9] ?? 0, 1.25, accuracy: 0.0001)
+        // Back to standard: stored factors are held to the standard limits.
+        p.apply(.standard)
+        let midnight = utc.startOfDay(for: h(0))
+        XCTAssertEqual(p.factor(at: m(9 * 60 + 5, from: midnight), calendar: utc), 1.15, accuracy: 0.0001)
+        XCTAssertEqual(p.factor(at: m(16 * 60 + 5, from: midnight), calendar: utc), 0.7, accuracy: 0.0001)
     }
 }

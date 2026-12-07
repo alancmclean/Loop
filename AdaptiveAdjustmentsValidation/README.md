@@ -102,3 +102,25 @@ Fix found while building it: Loop keeps only 7 days of glucose and insulin on th
 week. Older history is now read from Apple Health (`AdaptiveOverrideHealthHistory.swift`).
 
 Never commit health data to this repository.
+
+## Round 5: weighting learned history more heavily (Dec 2026)
+Same person-like world and realistic exercise timing with motion detection as round 4; 6 virtual adults,
+30 days learning, 20 evaluated. `variants.py`: `now_loop`, `strong_tod`, `strong_all`, `now_oref`, `oref_tod`,
+`oref_strong_tod`. Changes vs plain Loop / plain OpenAPS:
+
+| Loop mode | Δ TIR | Δ <70 | Δ <54 | Δ >180 | TIR up |
+|---|---|---|---|---|---|
+| Current (round 4 default) | +1.23 | −0.56 | −0.04 | −0.67 | 6/6 |
+| Time-of-day profile 2× steps, 60–125%, max 130% | +1.35 | −0.58 | +0.01 | −0.77 | 5/6 |
+| **Strong: + highs threshold 15%, pattern shrinkage 2, ≥3 episodes — new default** | **+1.84** | −0.43 | −0.02 | **−1.41** | 6/6 |
+
+| OpenAPS mode | Δ TIR | Δ <70 | Δ <54 | Δ >180 | TIR up |
+|---|---|---|---|---|---|
+| Current: activity adjustments only | +1.02 | −0.01 | −0.01 | −1.01 | 4/6 |
+| + time-of-day profile | +1.52 | −0.77 | −0.12 | −0.75 | 4/6 |
+| **+ strong time-of-day profile — new default** | **+1.75** | **−0.72** | **−0.21** | −1.03 | 4/6 |
+
+Strong learning roughly doubles the reduction in highs in Loop mode at the cost of a slightly smaller
+reduction in lows (still below plain Loop; severe lows unchanged). In OpenAPS mode the time-of-day profile
+had been off; turning it on is the larger gain, mainly in lows. Only the time-of-day profile was simulated
+with OpenAPS, so other learned patterns stay off in OpenAPS mode.

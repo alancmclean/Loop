@@ -141,7 +141,11 @@ final class AdaptiveOverrideManager {
 
     var enabledAt: Date? { load(.enabledAt, as: Date.self) }
     var mealHabits: [AOMealHabit] { load(.habits, as: [AOMealHabit].self) ?? [] }
-    var timeOfDayProfile: AOTimeOfDayProfile { load(.todProfile, as: AOTimeOfDayProfile.self) ?? AOTimeOfDayProfile() }
+    var timeOfDayProfile: AOTimeOfDayProfile {
+        var profile = load(.todProfile, as: AOTimeOfDayProfile.self) ?? AOTimeOfDayProfile()
+        profile.apply(config.learningStrength)
+        return profile
+    }
     var workoutHabits: [AOWorkoutHabit] { load(.workoutHabits, as: [AOWorkoutHabit].self) ?? [] }
     var workoutPrepUntil: Date? { load(.workoutPrepUntil, as: Date.self) }
     private var typicalIOB: [Int: Double] { load(.typicalIOB, as: [Int: Double].self) ?? [:] }
@@ -415,8 +419,8 @@ final class AdaptiveOverrideManager {
             context.meals = AOMealDetector().meals(glucose: glucose, doses: doses)
 
             let activeAll = rules.activeSignals(at: now, context: context)
-            // With OpenAPS dosing, only the activity parts run: OpenAPS's own sensitivity detection
-            // covers the rest, and it can't see a ride coming or happening.
+            // With OpenAPS dosing, only the activity parts and (if on) the time-of-day profile run:
+            // OpenAPS's own sensitivity detection covers the rest, and it can't see a ride coming.
             let orefActive = OrefDosingSettings.isActive
             let activitySignals: Set<AOSignal> = [.exerciseEarly, .exerciseLate, .recentMovement]
             var active = Set(activeAll.keys).subtracting(config.disabledSignals)
@@ -438,7 +442,7 @@ final class AdaptiveOverrideManager {
             var extras: [(reason: String, factor: Double)] = []
             var targetFloor: Double?
             func raiseTarget(_ value: Double) { targetFloor = max(targetFloor ?? 0, value) }
-            if config.useTimeOfDayProfile && !orefActive {
+            if config.useTimeOfDayProfile && (!orefActive || config.learnedPatternsInOpenAPS) {
                 extras.append((reason: "Time of day", factor: timeOfDayProfile.factor(at: now, calendar: rules.calendar)))
             }
             let workoutStartedRecently = context.workouts.contains { $0.end > now.addingTimeInterval(-config.postExerciseWindow) }
@@ -537,7 +541,7 @@ final class AdaptiveOverrideManager {
 
             status = AOStatus(updatedAt: now, activeSignals: active.sorted(), autosens: autosens.factor,
                               autosensHours: autosens.hours, appliedScale: applied,
-                              lastDecision: (orefActive ? "OpenAPS mode — activity adjustments only. " : "") + Self.describe(decision, mode: config.mode),
+                              lastDecision: (!orefActive ? "" : config.learnedPatternsInOpenAPS && config.useTimeOfDayProfile ? "OpenAPS mode — activity and time-of-day adjustments. " : "OpenAPS mode — activity adjustments only. ") + Self.describe(decision, mode: config.mode),
                               siteFailureSuspected: siteFailure,
                               dayForecast: dayForecast)
         } catch {
@@ -681,7 +685,10 @@ final class AdaptiveOverrideManager {
         let buckets = AOBucketBuilder(rules: rules).build(glucose: glucose, doses: doses, context: context, start: start, end: now)
 
         if let isfNow = isf(at: now) {
-            learnedFactors = AOPatternLearner().learn(buckets: buckets, isfMgdlPerUnit: isfNow, learnedAt: now)
+            var learner = AOPatternLearner()
+            learner.shrinkagePrior = config.learningStrength.patternShrinkage
+            learner.minEpisodes = config.learningStrength.patternMinEpisodes
+            learnedFactors = learner.learn(buckets: buckets, isfMgdlPerUnit: isfNow, learnedAt: now)
         }
         save(AOHabitLearner(calendar: rules.calendar).habits(meals: context.meals, start: start, end: now), .habits)
         save(AOWorkoutHabitLearner(calendar: rules.calendar).habits(workouts: context.workouts,
