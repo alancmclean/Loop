@@ -69,6 +69,7 @@
 		1DB619AC270BAD3D006C9D07 /* VersionUpdateViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DB619AB270BAD3D006C9D07 /* VersionUpdateViewModel.swift */; };
 		1DDE273D24AEA4B000796622 /* SettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DB1CA4E24A56D7600B3B94C /* SettingsViewModel.swift */; };
 		1DDE273E24AEA4B000796622 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DE09BA824A3E23F009EE9F9 /* SettingsView.swift */; };
+		300E74D35B2732F9A01E943A /* DosingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC3E7B6DB9D9310737BD3DB4 /* DosingView.swift */; };
 		D2F244A7C6BE52979CC91DB9 /* OrefDosingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 622493F492B7E2B781671D36 /* OrefDosingView.swift */; };
 		5DDB726B57C9037AC9948B76 /* HomeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0ACA032123469E9E4564863 /* HomeViews.swift */; };
 		A1F0C0DE5C4E11F0B0000003 /* InsulinHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5C4E11F0B0000004 /* InsulinHistoryView.swift */; };
@@ -158,6 +159,7 @@
 		43A51E211EB6DBDD000736CC /* LoopChartsTableViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43A51E201EB6DBDD000736CC /* LoopChartsTableViewController.swift */; };
 		43A567691C94880B00334FAC /* LoopDataManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43A567681C94880B00334FAC /* LoopDataManager.swift */; };
 		C2C839C4CAD2F31E7508E17D /* OrefDosing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3771763C8872F8A1416DCEF /* OrefDosing.swift */; };
+		3364947C96772BB86A748DAE /* DosingStrength.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB81BF9069BE5007B77436D5 /* DosingStrength.swift */; };
 		5FD55251F72E8F4AF8A450B2 /* AdaptiveOverrideManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C3F3062AD016A3F5C2B8DE2 /* AdaptiveOverrideManager.swift */; };
 		FAFF28FEAA8CA11F956A6CA0 /* AdaptiveOverrideDay.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8EA21D5A7B169D36B80D753 /* AdaptiveOverrideDay.swift */; };
 		BA40340BE155128C0C5F6498 /* AdaptiveOverrideHealthHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D518CFE68248646137D5273 /* AdaptiveOverrideHealthHistory.swift */; };
@@ -824,6 +826,7 @@
 		1DC63E7325351BDF004605DA /* TrueTime.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = TrueTime.framework; path = Carthage/Build/iOS/TrueTime.framework; sourceTree = "<group>"; };
 		1DE09BA824A3E23F009EE9F9 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		622493F492B7E2B781671D36 /* OrefDosingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrefDosingView.swift; sourceTree = "<group>"; };
+		EC3E7B6DB9D9310737BD3DB4 /* DosingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DosingView.swift; sourceTree = "<group>"; };
 		A0ACA032123469E9E4564863 /* HomeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeViews.swift; sourceTree = "<group>"; };
 		A1F0C0DE5C4E11F0B0000004 /* InsulinHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsulinHistoryView.swift; sourceTree = "<group>"; };
 		F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyReportView.swift; sourceTree = "<group>"; };
@@ -917,6 +920,7 @@
 		43A567681C94880B00334FAC /* LoopDataManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; lineEnding = 0; path = LoopDataManager.swift; sourceTree = "<group>"; xcLanguageSpecificationIdentifier = xcode.lang.swift; };
 		B3771763C8872F8A1416DCEF /* OrefDosing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Oref/OrefDosing.swift; sourceTree = "<group>"; };
 		8C3F3062AD016A3F5C2B8DE2 /* AdaptiveOverrideManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AdaptiveOverrideManager.swift; sourceTree = "<group>"; };
+		AB81BF9069BE5007B77436D5 /* DosingStrength.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DosingStrength.swift; sourceTree = "<group>"; };
 		D8EA21D5A7B169D36B80D753 /* AdaptiveOverrideDay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AdaptiveOverrideDay.swift; sourceTree = "<group>"; };
 		4D518CFE68248646137D5273 /* AdaptiveOverrideHealthHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AdaptiveOverrideHealthHistory.swift; sourceTree = "<group>"; };
 		A0DC24BD01651345A97DF27C /* AdaptiveOverrideReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AdaptiveOverrideReport.swift; sourceTree = "<group>"; };
@@ -2032,6 +2036,7 @@
 				439706E522D2E84900C81566 /* PredictionSettingTableViewCell.swift */,
 				1DE09BA824A3E23F009EE9F9 /* SettingsView.swift */,
 				622493F492B7E2B781671D36 /* OrefDosingView.swift */,
+				EC3E7B6DB9D9310737BD3DB4 /* DosingView.swift */,
 				A0ACA032123469E9E4564863 /* HomeViews.swift */,
 				A1F0C0DE5C4E11F0B0000004 /* InsulinHistoryView.swift */,
 				F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */,
@@ -2066,6 +2071,7 @@
 				43A567681C94880B00334FAC /* LoopDataManager.swift */,
 				B3771763C8872F8A1416DCEF /* OrefDosing.swift */,
 				8C3F3062AD016A3F5C2B8DE2 /* AdaptiveOverrideManager.swift */,
+				AB81BF9069BE5007B77436D5 /* DosingStrength.swift */,
 				D8EA21D5A7B169D36B80D753 /* AdaptiveOverrideDay.swift */,
 				4D518CFE68248646137D5273 /* AdaptiveOverrideHealthHistory.swift */,
 				A0DC24BD01651345A97DF27C /* AdaptiveOverrideReport.swift */,
@@ -3483,6 +3489,7 @@
 				43A567691C94880B00334FAC /* LoopDataManager.swift in Sources */,
 				C2C839C4CAD2F31E7508E17D /* OrefDosing.swift in Sources */,
 				5FD55251F72E8F4AF8A450B2 /* AdaptiveOverrideManager.swift in Sources */,
+				3364947C96772BB86A748DAE /* DosingStrength.swift in Sources */,
 				FAFF28FEAA8CA11F956A6CA0 /* AdaptiveOverrideDay.swift in Sources */,
 				BA40340BE155128C0C5F6498 /* AdaptiveOverrideHealthHistory.swift in Sources */,
 				722AEFBB6639BA09DEE6DBC5 /* AdaptiveOverrideReport.swift in Sources */,
@@ -3585,6 +3592,7 @@
 				A9DCF32A25B0FABF00C89088 /* LoopUIColorPalette+Default.swift in Sources */,
 				1DDE273E24AEA4B000796622 /* SettingsView.swift in Sources */,
 				D2F244A7C6BE52979CC91DB9 /* OrefDosingView.swift in Sources */,
+				300E74D35B2732F9A01E943A /* DosingView.swift in Sources */,
 				5DDB726B57C9037AC9948B76 /* HomeViews.swift in Sources */,
 				A1F0C0DE5C4E11F0B0000003 /* InsulinHistoryView.swift in Sources */,
 				C6BF5FCDAA013BC97AF5C85B /* WeeklyReportView.swift in Sources */,

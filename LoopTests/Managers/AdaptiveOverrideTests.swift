@@ -680,3 +680,89 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(p.factor(at: m(16 * 60 + 5, from: midnight), calendar: utc), 0.7, accuracy: 0.0001)
     }
 }
+
+final class DosingStrengthTests: XCTestCase {
+    private let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    /// Readings every 5 minutes over `days`, with the given daily shares low (60) and high (220).
+    private func glucose(days: Double, low: Double, high: Double, end: Date? = nil) -> [AOGlucosePoint] {
+        let end = end ?? now
+        let n = Int(days * 288)
+        return (0..<n).map { i in
+            let share = Double(i % 288) / 288   // same pattern every day
+            let mgdl = share < low ? 60.0 : share < low + high ? 220.0 : 120.0
+            return AOGlucosePoint(date: end.addingTimeInterval(-Double(n - 1 - i) * 300), mgdl: mgdl)
+        }
+    }
+
+    func testLoopApplicationFactorFollowsLevelAndGlucose() {
+        XCTAssertEqual(DosingStrength.loopApplicationFactor(level: 3, glucoseMgdl: 110, correctionLowerBound: 100), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(DosingStrength.loopApplicationFactor(level: 3, glucoseMgdl: 250, correctionLowerBound: 100), 0.60, accuracy: 1e-9)
+        for level in 1..<5 {
+            XCTAssertLessThan(DosingStrength.loopApplicationFactor(level: level, glucoseMgdl: 180, correctionLowerBound: 100),
+                              DosingStrength.loopApplicationFactor(level: level + 1, glucoseMgdl: 180, correctionLowerBound: 100))
+        }
+    }
+
+    func testOrefLevelsGetStronger() {
+        XCTAssertFalse(DosingStrength.oref(1).enableSMB)
+        for level in 2..<5 {
+            let a = DosingStrength.oref(level), b = DosingStrength.oref(level + 1)
+            XCTAssertLessThanOrEqual(a.smbDeliveryRatio * a.maxSMBBasalMinutes, b.smbDeliveryRatio * b.maxSMBBasalMinutes)
+            XCTAssertLessThanOrEqual(a.bolusFraction, b.bolusFraction)
+        }
+        var s = OrefDosingSettings()
+        DosingStrength.apply(4, to: &s)
+        XCTAssertEqual(DosingStrength.orefOwned(s), DosingStrength.oref(4))
+        XCTAssertEqual(DosingStrength.closestLevel(to: s), 4)
+        XCTAssertEqual(DosingStrength.closestLevel(to: OrefDosingSettings()), 1)
+    }
+
+    func testTunerStepsDownAfterLows() {
+        let d = DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
+                                             glucose: glucose(days: 8, low: 0.06, high: 0.3), now: now)
+        XCTAssertEqual(d?.level, 2)
+    }
+
+    func testTunerStepsUpWhenHighAndLowsRare() {
+        let d = DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
+                                             glucose: glucose(days: 8, low: 0.005, high: 0.25), now: now)
+        XCTAssertEqual(d?.level, 4)
+    }
+
+    func testTunerWaitsAfterStepDownAndBetweenSteps() {
+        let g = glucose(days: 8, low: 0.005, high: 0.25)
+        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: now.addingTimeInterval(-5 * 86400),
+                                                  lastStepDown: now.addingTimeInterval(-5 * 86400), glucose: g, now: now))
+        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: now.addingTimeInterval(-86400),
+                                                  lastStepDown: nil, glucose: g, now: now))
+    }
+
+    func testTunerStaysInRangeAndNeedsData() {
+        XCTAssertNil(DosingStrengthTuner().decide(level: 5, lastChange: nil, lastStepDown: nil,
+                                                  glucose: glucose(days: 8, low: 0.0, high: 0.4), now: now))
+        XCTAssertNil(DosingStrengthTuner().decide(level: 1, lastChange: nil, lastStepDown: nil,
+                                                  glucose: glucose(days: 8, low: 0.1, high: 0), now: now))
+        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
+                                                  glucose: glucose(days: 1, low: 0.1, high: 0), now: now))
+        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
+                                                  glucose: glucose(days: 8, low: 0.01, high: 0.1), now: now))
+    }
+
+    func testOrefSettingsDecodeWithoutDeliveryRatio() throws {
+        let old = #"{"mode":"active","enableSMB":true}"#.data(using: .utf8)!
+        let s = try JSONDecoder().decode(OrefDosingSettings.self, from: old)
+        XCTAssertEqual(s.smbDeliveryRatio, 0.5)
+        XCTAssertTrue(s.enableSMB)
+    }
+
+    func testSettingLevelRecordsChange() {
+        var s = DosingStrengthSettings()
+        s.managed = false
+        s.setLevel(2, reason: "test", automatic: true, at: now)
+        XCTAssertTrue(s.managed)
+        XCTAssertEqual(s.lastStepDown, now)
+        XCTAssertEqual(s.changes.first?.from, 3)
+        XCTAssertEqual(s.changes.first?.to, 2)
+    }
+}

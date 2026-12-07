@@ -61,3 +61,10 @@ VARIANTS.update({
     "oref_tod": v(**dict(NOW_OREF, features={"ride_prep", "post_cap", "tod"}), **V2),
     "oref_strong_tod": v(**dict(NOW_OREF, features={"ride_prep", "post_cap", "tod"}), tod_kw=TOD_FAST, cfg={"max_scale": 1.3}, **V2),
 })
+
+# Dosing strength levels and auto-tune (Dec 2026): one control instead of many.
+for _lv in range(1, 6):
+    VARIANTS[f"loop_s{_lv}"] = v(alan=True, arms=["loop"], strength=_lv)
+    VARIANTS[f"oref_s{_lv}"] = v(alan=True, arms=["loop"], controller="oref", strength=_lv)
+VARIANTS["loop_auto"] = v(alan=True, arms=["loop"], autopilot=3)
+VARIANTS["oref_auto"] = v(alan=True, arms=["loop"], controller="oref", autopilot=3)

@@ -81,9 +81,6 @@ public struct SettingsView: View {
                     if versionUpdateViewModel.softwareUpdateAvailable {
                         softwareUpdateSection
                     }
-                    if FeatureFlags.automaticBolusEnabled {
-                        dosingStrategySection
-                    }
                     alertManagementSection
                     if viewModel.pumpManagerSettingsViewModel.isSetUp() {
                         configurationSection
@@ -213,18 +210,6 @@ extension SettingsView {
         }
     }
 
-    private var dosingStrategySection: some View {
-        Section(header: SectionHeader(label: NSLocalizedString("Dosing Strategy", comment: "The title of the Dosing Strategy section in settings"))) {
-            
-            NavigationLink(destination: DosingStrategySelectionView(automaticDosingStrategy: $viewModel.automaticDosingStrategy))
-            {
-                HStack {
-                    Text(viewModel.automaticDosingStrategy.title)
-                }
-            }
-        }
-    }
-    
     @ViewBuilder
     private var alertWarning: some View {
         if viewModel.alertPermissionsChecker.showWarning || viewModel.alertPermissionsChecker.notificationCenterSettings.scheduledDeliveryEnabled {
@@ -287,22 +272,16 @@ extension SettingsView {
                             descriptiveText: NSLocalizedString("Diabetes Treatment", comment: "Descriptive text for Therapy Settings"))
             }
 
-            NavigationLink(destination: OrefDosingView()) {
+            NavigationLink(destination: DosingView(manager: AdaptiveOverrideManager.shared,
+                                                   automaticDosingStrategy: $viewModel.automaticDosingStrategy)) {
                 LargeButton(action: { },
                             includeArrow: false,
-                            imageView: Image(systemName: "function").resizable().scaledToFit().foregroundColor(.accentColor).frame(width: 40, height: 40),
-                            label: NSLocalizedString("OpenAPS Dosing", comment: "Title text for button to OpenAPS dosing settings"),
-                            descriptiveText: NSLocalizedString("Trio's algorithm: shadow or active", comment: "Descriptive text for OpenAPS dosing settings"))
+                            imageView: Image(systemName: "dial.medium").resizable().scaledToFit().foregroundColor(.accentColor).frame(width: 40, height: 40),
+                            label: NSLocalizedString("Dosing", comment: "Title text for button to dosing settings"),
+                            descriptiveText: DosingStrengthSettings.settingsSummary)
             }
 
             if let adaptiveOverrideManager = AdaptiveOverrideManager.shared {
-                NavigationLink(destination: AdaptiveOverrideView(manager: adaptiveOverrideManager)) {
-                    LargeButton(action: { },
-                                includeArrow: false,
-                                imageView: Image(systemName: "waveform.path.ecg").resizable().scaledToFit().foregroundColor(.accentColor).frame(width: 40, height: 40),
-                                label: NSLocalizedString("Adaptive Adjustments", comment: "Title text for button to adaptive override settings"),
-                                descriptiveText: NSLocalizedString("Exercise, sleep, site & stress", comment: "Descriptive text for adaptive override settings"))
-                }
                 NavigationLink(destination: DailyInsulinGoalView()) {
                     LargeButton(action: { },
                                 includeArrow: false,
@@ -323,9 +302,6 @@ extension SettingsView {
                 item.view
             }
 
-            if FeatureFlags.allowAlgorithmExperiments {
-                algorithmExperimentsSection
-            }
         }
     }
 

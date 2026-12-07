@@ -1833,16 +1833,23 @@ extension LoopDataManager {
             let automaticDosingIOBLimit = maxBolus! * 2.0
             let iobHeadroom = automaticDosingIOBLimit - self.insulinOnBoard!.value
 
-            switch settings.automaticDosingStrategy {
+            // Dosing strength (unless Custom) sets how firmly Loop corrects: always automatic
+            // boluses, with the share of each correction set by the level.
+            let strength = DosingStrengthSettings.current
+            let dosingStrategy: AutomaticDosingStrategy = strength.isManaged ? .automaticBolus : settings.automaticDosingStrategy
+
+            switch dosingStrategy {
             case .automaticBolus:
                 let volumeRounder = { (_ units: Double) in
                     return self.delegate?.roundBolusVolume(units: units) ?? units
                 }
 
                 // Create dosing strategy based on user setting
-                let applicationFactorStrategy: ApplicationFactorStrategy = UserDefaults.standard.glucoseBasedApplicationFactorEnabled
-                    ? GlucoseBasedApplicationFactorStrategy()
-                    : ConstantApplicationFactorStrategy()
+                let applicationFactorStrategy: ApplicationFactorStrategy = strength.isManaged
+                    ? DosingStrengthApplicationFactorStrategy(level: strength.level)
+                    : UserDefaults.standard.glucoseBasedApplicationFactorEnabled
+                        ? GlucoseBasedApplicationFactorStrategy()
+                        : ConstantApplicationFactorStrategy()
 
                 let correctionRangeSchedule = settings.effectiveGlucoseTargetRangeSchedule()
 

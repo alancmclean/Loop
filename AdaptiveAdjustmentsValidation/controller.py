@@ -25,12 +25,14 @@ def iob_fraction(t):
 
 class LoopController:
     def __init__(self, basal_uph, isf, cr, target=105, suspend=70, max_basal_mult=4.0, max_bolus=6.0,
-                 autobolus_fraction=0.4, carb_absorption=180):
+                 autobolus_fraction=0.4, carb_absorption=180, paf=None):
         self.basal, self.isf, self.cr = basal_uph, isf, cr
         self.target, self.suspend = target, suspend
         self.max_basal = basal_uph * max_basal_mult
         self.max_bolus = max_bolus
         self.autobolus_fraction = autobolus_fraction
+        # Optional glucose-based partial application (lo near target, hi at 200 mg/dL), like Loop's GBAF.
+        self.paf = paf
         self.carb_abs = carb_absorption
         self.net_doses = []   # (t, units) net of scheduled basal, 5-min chunks and boluses
         self.carbs = []       # (t, grams)
@@ -117,7 +119,12 @@ class LoopController:
             return sched, 0.0
         # Don't exceed a max IOB of ~3x hourly basal + max bolus.
         headroom = max(0.0, (self.max_bolus + 3 * self.basal) - self.iob(t))
-        bolus = min(correction * self.autobolus_fraction, self.max_bolus, headroom)
+        frac = self.autobolus_fraction
+        if self.paf:
+            lo, hi = self.paf
+            start = self.target - 5 + 10
+            frac = lo + (hi - lo) * min(max((bg - start) / (200 - start), 0.0), 1.0)
+        bolus = min(correction * frac, self.max_bolus, headroom)
         bolus = math.floor(bolus / 0.05) * 0.05
         return sched, bolus
 

@@ -392,6 +392,18 @@ final class AdaptiveOverrideManager {
         loopManager.settings.basalRateSchedule?.value(at: date)
     }
 
+    /// Your current settings, for showing what each dosing strength level would do.
+    func dosingStrengthPreviewInputs(at date: Date = Date()) -> DosingStrengthPreview.Inputs? {
+        let settings = loopManager.settings
+        guard let isf = isf(at: date), isf > 0, let basal = basal(at: date),
+              let range = settings.glucoseTargetRangeSchedule?.quantityRange(at: date),
+              let maxBolus = settings.maximumBolus, let maxBasal = settings.maximumBasalRatePerHour else { return nil }
+        let low = range.lowerBound.doubleValue(for: .milligramsPerDeciliter)
+        let high = range.upperBound.doubleValue(for: .milligramsPerDeciliter)
+        return DosingStrengthPreview.Inputs(isf: isf, targetLow: low, targetMid: (low + high) / 2,
+                                            basal: basal, maxBolus: maxBolus, maxBasal: maxBasal)
+    }
+
     // MARK: - Real-time update
 
     func update(now: Date = Date()) async {
@@ -400,6 +412,9 @@ final class AdaptiveOverrideManager {
         defer { isRunning = false }
 
         await generateScheduledReportIfDue(now: now)
+        await DosingStrengthAutoTune.runIfDue(now: now) { [weak self] start, end in
+            try await self?.historyGlucose(start: start, end: end) ?? []
+        }
 
         do {
             let config = self.config

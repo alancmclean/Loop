@@ -75,6 +75,8 @@ public struct ExperimentsSettingsView: View {
             .padding()
         }
         .navigationBarTitleDisplayMode(.inline)
+        // Partial application is set by the dosing strength level; choosing it by hand means Custom.
+        .onChange(of: isGlucoseBasedApplicationFactorEnabled) { _ in DosingStrengthSettings.switchToCustom() }
     }
 }
 

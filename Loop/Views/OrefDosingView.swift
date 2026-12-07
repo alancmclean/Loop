@@ -47,6 +47,10 @@ final class OrefDosingViewModel: ObservableObject {
     func update(_ change: (inout OrefDosingSettings) -> Void) {
         var s = settings
         change(&s)
+        // A hand edit to something the dosing strength level sets switches to Custom.
+        if DosingStrength.orefOwned(s) != DosingStrength.orefOwned(settings) {
+            DosingStrengthSettings.switchToCustom()
+        }
         OrefDosingSettings.current = s
         settings = s
     }
@@ -75,6 +79,13 @@ struct OrefDosingView: View {
 
             if viewModel.settings.mode != .off {
                 statusSection
+            }
+
+            if DosingStrengthSettings.current.isManaged {
+                Section {
+                    Label("Set by Strength (\(DosingStrength.title(DosingStrengthSettings.current.level))) in Dosing. Changing SMB, UAM, max SMB, the bolus calculator percentage or Dynamic ISF here switches to Custom.", systemImage: "slider.horizontal.3")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
             }
 
             Section(header: Text("OpenAPS settings"),

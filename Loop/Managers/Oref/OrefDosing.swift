@@ -31,6 +31,8 @@ struct OrefDosingSettings: Codable, Equatable {
     /// nil = Loop's automatic-dosing IOB limit (2 × max bolus).
     var maxIOB: Double?
     var maxSMBBasalMinutes = 30.0
+    /// Share of the insulin oref wants that it gives as an SMB (Trio's SMB delivery ratio).
+    var smbDeliveryRatio = 0.5
     var dynamicISF = false
     var adjustmentFactor = 0.8
     /// Bolus calculator: share of the calculated bolus to recommend (Trio's "Recommended Bolus Percentage").
@@ -47,7 +49,20 @@ struct OrefDosingSettings: Codable, Equatable {
 
     private static let key = "com.loopkit.Loop.OrefDosing.settings"
 
+    /// The settings in effect: what's stored, with the dosing strength level's values on top
+    /// unless the person has switched to Custom.
     static var current: OrefDosingSettings {
+        get {
+            var s = stored
+            let strength = DosingStrengthSettings.current
+            if strength.isManaged { DosingStrength.apply(strength.level, to: &s) }
+            return s
+        }
+        set { stored = newValue }
+    }
+
+    /// Exactly what's stored (hand-set values), without the dosing strength level applied.
+    static var stored: OrefDosingSettings {
         get {
             guard let data = UserDefaults.appGroup?.data(forKey: key),
                   let s = try? JSONDecoder().decode(OrefDosingSettings.self, from: data) else { return OrefDosingSettings() }
@@ -66,6 +81,7 @@ struct OrefDosingSettings: Codable, Equatable {
         enableUAM = try c.decodeIfPresent(Bool.self, forKey: .enableUAM) ?? d.enableUAM
         maxIOB = try c.decodeIfPresent(Double.self, forKey: .maxIOB)
         maxSMBBasalMinutes = try c.decodeIfPresent(Double.self, forKey: .maxSMBBasalMinutes) ?? d.maxSMBBasalMinutes
+        smbDeliveryRatio = try c.decodeIfPresent(Double.self, forKey: .smbDeliveryRatio) ?? d.smbDeliveryRatio
         dynamicISF = try c.decodeIfPresent(Bool.self, forKey: .dynamicISF) ?? d.dynamicISF
         adjustmentFactor = try c.decodeIfPresent(Double.self, forKey: .adjustmentFactor) ?? d.adjustmentFactor
         bolusFraction = try c.decodeIfPresent(Double.self, forKey: .bolusFraction) ?? d.bolusFraction
@@ -194,6 +210,7 @@ enum OrefDosingAdapter {
         settings.enableUAM = s.enableUAM && s.enableSMB
         settings.maxSMBBasalMinutes = s.maxSMBBasalMinutes
         settings.maxUAMSMBBasalMinutes = s.maxSMBBasalMinutes
+        settings.smbDeliveryRatio = s.smbDeliveryRatio
         settings.dynamicISF = s.dynamicISF
         settings.adjustmentFactor = s.adjustmentFactor
         settings.highTempTargetRaisesSensitivity = s.highTargetRaisesSensitivity

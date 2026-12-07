@@ -33,7 +33,13 @@ def simulate(name, seed, days, learn_days, arm, variant=None):
         from controller_oref import OrefController
         ctl = OrefController(basal, isf, cr, **variant.get("oref", {}))
     else:
-        ctl = LoopController(basal, isf, cr, max_bolus=variant.get("max_bolus", 10.0))
+        ctl = LoopController(basal, isf, cr, max_bolus=variant.get("max_bolus", 10.0), **variant.get("loop", {}))
+    import strength as S
+    level = variant.get("strength") or variant.get("autopilot")
+    pilot = S.Autopilot(level) if variant.get("autopilot") else None
+    if level:
+        S.apply(ctl, level)
+    level_days = []
     rng = np.random.default_rng(seed + 999)
     noise = 0.0
     cfg = A.Config(**variant.get("cfg", {}))
@@ -151,6 +157,12 @@ def simulate(name, seed, days, learn_days, arm, variant=None):
             noise = 0.7 * noise + rng.normal(0, 5)
             reading = float(np.clip(g + noise, 40, 400))
             cgm.append((t, round(reading)))
+            if level and t % DAY == 4 * 60:
+                if pilot is not None:
+                    level = pilot.daily(t, cgm)
+                    S.apply(ctl, level)
+                if t >= learn_days * DAY:
+                    level_days.append(level)
 
             # Adaptive layer (arm B, after learning period).
             if arm == "adaptive" and t >= learn_days * DAY:
@@ -265,7 +277,7 @@ def simulate(name, seed, days, learn_days, arm, variant=None):
         tar180=float((ev > 180).mean()), tar250=float((ev > 250).mean()), mean=float(ev.mean()),
         cv=float(ev.std() / ev.mean()),
         low_hours=np.bincount(((np.array([tt for tt, g in true_bg if tt >= learn_days * DAY]) // 60) % 24)[ev < 70], minlength=24).tolist(), mean_scale=float(sc.mean()), alerts=alerts,
-        factors={k: round(v, 3) for k, v in factors.items()})
+        factors={k: round(v, 3) for k, v in factors.items()}, levels=level_days)
 
 
 def job(args):
