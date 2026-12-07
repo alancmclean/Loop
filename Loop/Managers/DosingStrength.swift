@@ -238,10 +238,10 @@ extension Notification.Name {
 
 // MARK: - Auto-tune
 
-/// Once a day: one step down after too much time low; one step up, slowly, when highs persist
-/// and lows are rare. Limits from the international consensus on time in range (below 70 under
-/// 4%, below 54 under 1%); stepping up needs highs over 12% (tighter than the consensus 25%)
-/// with lows under 3%.
+/// Once a day, highs first: one step up when highs persist (over 8% of 3 days above 180) while
+/// lows stay under 4% and there were no severe lows; one step down only for heavy lows (over 6%
+/// of 3 days below 70, or over 1% below 54, the consensus limit for severe lows). For ordinary lows
+/// auto-tune stops at Balanced; severe lows can take it lower. You can always pick a level yourself.
 struct DosingStrengthTuner {
     struct Stats: Equatable {
         let inRange: Double
@@ -251,12 +251,14 @@ struct DosingStrengthTuner {
         let count: Int
     }
 
-    var lowStepDown = 0.04
+    var lowStepDown = 0.06
     var veryLowStepDown = 0.01
-    var lowStepUp = 0.03
-    var highStepUp = 0.12
-    var holdDays = 3.0
-    var holdAfterStepDownDays = 7.0
+    var lowStepUp = 0.04
+    var highStepUp = 0.08
+    var holdDays = 2.0
+    var holdAfterStepDownDays = 3.0
+    /// Auto-tune's lowest level.
+    var floor = DosingStrength.defaultLevel
     /// Needs this share of CGM readings in the window.
     var minCoverage = 0.7
 
@@ -285,7 +287,9 @@ struct DosingStrengthTuner {
         let sinceDown = lastStepDown.map { now.timeIntervalSince($0) } ?? .infinity
 
         if s3.low > lowStepDown || s3.veryLow > veryLowStepDown {
-            guard sinceChange >= 2 * day, level > DosingStrength.levels.lowerBound else { return nil }
+            // The Balanced floor holds for ordinary lows; severe lows can still go below it.
+            let lowest = s3.veryLow > veryLowStepDown ? DosingStrength.levels.lowerBound : floor
+            guard sinceChange >= 2 * day, level > lowest else { return nil }
             let why = s3.veryLow > veryLowStepDown
                 ? "\(pct(s3.veryLow)) of the last 3 days below 54 mg/dL"
                 : "\(pct(s3.low)) of the last 3 days below 70 mg/dL"

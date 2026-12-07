@@ -71,3 +71,8 @@ VARIANTS["oref_auto"] = v(alan=True, arms=["loop"], controller="oref", autopilot
 # Looser step-up gate: lows under 3% (consensus limit is 4%), highs over 12%.
 VARIANTS["loop_auto2"] = v(alan=True, arms=["loop"], autopilot=3, pilot_kw={"low_up": 0.03, "high_up": 0.12})
 VARIANTS["oref_auto2"] = v(alan=True, arms=["loop"], controller="oref", autopilot=3, pilot_kw={"low_up": 0.03, "high_up": 0.12})
+# Highs first (Dec 2026): floor at Balanced, step down only for 6% lows or 1% below 54,
+# step up from 8% highs while lows stay under 4%, quicker steps.
+_HF = {"lo": 3, "low_down": 0.06, "very_low_down": 0.01, "low_up": 0.04, "high_up": 0.08, "hold_days": 2, "down_hold_days": 3}
+VARIANTS["loop_autoH"] = v(alan=True, arms=["loop"], autopilot=3, pilot_kw=_HF)
+VARIANTS["oref_autoH"] = v(alan=True, arms=["loop"], controller="oref", autopilot=3, pilot_kw=_HF)

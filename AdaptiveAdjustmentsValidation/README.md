@@ -157,3 +157,21 @@ levels 1–5 and mainly cut lows (OpenAPS: −60%, severe lows −60%), at the c
 It can't tell lows caused by dosing from lows caused by exercise or food, so it sometimes steps down when
 that doesn't help (patient 6 with OpenAPS kept 2.2% lows at level 1). Short evaluation (14 days, still
 settling). Levels 2 and 4 were not run to completion.
+
+### Round 6b: highs first (shipped)
+Alan cares most about highs and can treat lows. Auto-tune now steps up when >8% of 3 days is above 180
+with lows under 4% (7 days) and no severe lows, at most every 2 days (3 after a step down); it steps
+down only for >6% below 70 or >1% below 54, and for ordinary lows never below Balanced (`variants.py`:
+`*_autoH`; the "severe lows can go below Balanced" exception was added after this run).
+
+| | TIR | <70 | <54 | >180 |
+|---|---|---|---|---|
+| Loop, auto-tune (lows first, 6a) | 91.5 | 1.73 | 0.11 | 6.8 |
+| **Loop, auto-tune (highs first)** | 91.8 | 1.88 | 0.14 | 6.4 |
+| Loop, level 5 fixed | 91.9 | 2.12 | 0.14 | 6.0 |
+| OpenAPS, auto-tune (lows first, 6a) | 89.9 | 1.31 | 0.13 | 8.8 |
+| **OpenAPS, auto-tune (highs first)** | 89.6 | 4.43 | 0.48 | 6.0 |
+| OpenAPS, level 5 fixed | 90.3 | 4.35 | 0.50 | 5.3 |
+
+Highs first undoes the extra time high of 6a. Within 14 days it ended most patients at levels 3–5;
+starting at level 5 (Strong) gives the fewest highs.

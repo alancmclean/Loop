@@ -29,12 +29,13 @@ DAY = 1440
 
 
 class Autopilot:
-    """Once a day: step down after lows, step up slowly when highs persist and lows are rare."""
+    """Once a day, highs first: step up while highs persist; step down only for heavy lows; floor at 3."""
 
-    def __init__(self, level, lo=1, hi=5, low_down=0.04, very_low_down=0.01, low_up=0.03, high_up=0.12, hold_days=3):
+    def __init__(self, level, lo=3, hi=5, low_down=0.06, very_low_down=0.01, low_up=0.04, high_up=0.08, hold_days=2, down_hold_days=3):
         self.level, self.lo, self.hi = level, lo, hi
         self.low_down, self.very_low_down, self.low_up, self.high_up = low_down, very_low_down, low_up, high_up
         self.hold_days = hold_days
+        self.down_hold_days = down_hold_days
         self.last_change = -10 ** 9
         self.last_down = -10 ** 9
 
@@ -52,12 +53,12 @@ class Autopilot:
             return self.level
         # Down: lows over the last 3 days above the consensus limits. Two days apart at most.
         if (s3["low"] > self.low_down or s3["vlow"] > self.very_low_down) and t - self.last_change >= 2 * DAY:
-            if self.level > self.lo:
+            if self.level > (1 if s3["vlow"] > self.very_low_down else self.lo):
                 self.level -= 1; self.last_change = self.last_down = t
             return self.level
         # Up: highs persist, lows rare over 3 and 7 days, no recent step down.
         if s7 is not None and s3["high"] > self.high_up and s3["low"] < self.low_up * 1.25 and s7["low"] < self.low_up \
-                and s3["vlow"] < 0.005 and t - self.last_change >= self.hold_days * DAY and t - self.last_down >= 7 * DAY:
+                and s3["vlow"] < 0.005 and t - self.last_change >= self.hold_days * DAY and t - self.last_down >= self.down_hold_days * DAY:
             if self.level < self.hi:
                 self.level += 1; self.last_change = t
         return self.level

@@ -695,6 +695,11 @@ final class DosingStrengthTests: XCTestCase {
         }
     }
 
+    /// 3% of each day at 50 mg/dL.
+    private func severe(days: Double) -> [AOGlucosePoint] {
+        glucose(days: days, low: 0.03, high: 0).map { AOGlucosePoint(date: $0.date, mgdl: $0.mgdl < 70 ? 50 : $0.mgdl) }
+    }
+
     func testLoopApplicationFactorFollowsLevelAndGlucose() {
         XCTAssertEqual(DosingStrength.loopApplicationFactor(level: 3, glucoseMgdl: 110, correctionLowerBound: 100), 0.25, accuracy: 1e-9)
         XCTAssertEqual(DosingStrength.loopApplicationFactor(level: 3, glucoseMgdl: 250, correctionLowerBound: 100), 0.60, accuracy: 1e-9)
@@ -719,9 +724,18 @@ final class DosingStrengthTests: XCTestCase {
     }
 
     func testTunerStepsDownAfterLows() {
-        let d = DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
-                                             glucose: glucose(days: 8, low: 0.06, high: 0.3), now: now)
-        XCTAssertEqual(d?.level, 2)
+        let d = DosingStrengthTuner().decide(level: 4, lastChange: nil, lastStepDown: nil,
+                                             glucose: glucose(days: 8, low: 0.08, high: 0.3), now: now)
+        XCTAssertEqual(d?.level, 3)
+        // Never below Balanced on its own.
+        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
+                                                  glucose: glucose(days: 8, low: 0.08, high: 0.3), now: now))
+        // Severe lows can go below Balanced.
+        XCTAssertEqual(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
+                                                    glucose: severe(days: 8), now: now)?.level, 2)
+        // Moderate lows don't hold back a step up when highs persist.
+        XCTAssertEqual(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
+                                                    glucose: glucose(days: 8, low: 0.03, high: 0.2), now: now)?.level, 4)
     }
 
     func testTunerStepsUpWhenHighAndLowsRare() {
@@ -732,8 +746,8 @@ final class DosingStrengthTests: XCTestCase {
 
     func testTunerWaitsAfterStepDownAndBetweenSteps() {
         let g = glucose(days: 8, low: 0.005, high: 0.25)
-        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: now.addingTimeInterval(-5 * 86400),
-                                                  lastStepDown: now.addingTimeInterval(-5 * 86400), glucose: g, now: now))
+        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: now.addingTimeInterval(-2.5 * 86400),
+                                                  lastStepDown: now.addingTimeInterval(-2.5 * 86400), glucose: g, now: now))
         XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: now.addingTimeInterval(-86400),
                                                   lastStepDown: nil, glucose: g, now: now))
     }
@@ -741,12 +755,12 @@ final class DosingStrengthTests: XCTestCase {
     func testTunerStaysInRangeAndNeedsData() {
         XCTAssertNil(DosingStrengthTuner().decide(level: 5, lastChange: nil, lastStepDown: nil,
                                                   glucose: glucose(days: 8, low: 0.0, high: 0.4), now: now))
-        XCTAssertNil(DosingStrengthTuner().decide(level: 1, lastChange: nil, lastStepDown: nil,
+        XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
                                                   glucose: glucose(days: 8, low: 0.1, high: 0), now: now))
         XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
                                                   glucose: glucose(days: 1, low: 0.1, high: 0), now: now))
         XCTAssertNil(DosingStrengthTuner().decide(level: 3, lastChange: nil, lastStepDown: nil,
-                                                  glucose: glucose(days: 8, low: 0.01, high: 0.1), now: now))
+                                                  glucose: glucose(days: 8, low: 0.01, high: 0.06), now: now))
     }
 
     func testOrefSettingsDecodeWithoutDeliveryRatio() throws {
