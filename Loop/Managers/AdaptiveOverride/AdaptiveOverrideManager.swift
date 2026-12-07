@@ -104,7 +104,7 @@ final class AdaptiveOverrideManager {
         case config, factors, snapshot, ownSyncIdentifier, enabledAt, logs, manualSites, ticks, habits
         case suggestions, report, lastWeeklyAt, siteAlerts, remindedHabits, effectivenessNotes, lastSuggestedScale
         case todProfile, workoutHabits, workoutPrepUntil, typicalIOB, daySummaries
-        case reportSettings, lastReportBoundary, motionSessions
+        case reportSettings, lastReportBoundary, motionSessions, usualBedtime
         var full: String { "com.loopkit.Loop.AdaptiveOverride." + rawValue }
     }
 
@@ -417,6 +417,8 @@ final class AdaptiveOverrideManager {
             let doses = rawDoses.map(Self.dose)
             var context = baseContext
             context.meals = AOMealDetector().meals(glucose: glucose, doses: doses)
+            // Worked out once a day when learning: the live context only has a day and a half of steps.
+            context.usualBedtime = load(.usualBedtime, as: Double.self)
 
             let activeAll = rules.activeSignals(at: now, context: context)
             // With OpenAPS dosing, only the activity parts and (if on) the time-of-day profile run:
@@ -682,6 +684,9 @@ final class AdaptiveOverrideManager {
         let (glucose, doses, baseContext) = try await (glucoseTask, dosesTask, contextTask)
         var context = baseContext
         context.meals = AOMealDetector().meals(glucose: glucose, doses: doses)
+        let usualBedtime = rules.usualBedtime(context: context, before: now)
+        context.usualBedtime = usualBedtime
+        save(usualBedtime, .usualBedtime)
         let buckets = AOBucketBuilder(rules: rules).build(glucose: glucose, doses: doses, context: context, start: start, end: now)
 
         if let isfNow = isf(at: now) {

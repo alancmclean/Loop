@@ -44,6 +44,15 @@ struct AOSleepInterval: Equatable {
 struct AOSleepNight: Equatable {
     let wake: Date
     let asleepDuration: TimeInterval
+    /// When the night's first sleep started (nil when not known).
+    var bedtime: Date? = nil
+}
+
+/// A night told from phone steps: the long quiet stretch before getting up.
+struct AOStepNight: Equatable {
+    /// Start of the first quiet hour; nil when the quiet stretch runs back past the data looked at.
+    let bedtime: Date?
+    let wake: Date
 }
 
 /// A single physiology reading (HRV in ms, resting heart rate in bpm, wrist temperature in °C).
@@ -87,6 +96,9 @@ struct AOContext {
     var meals: [Date] = []
     /// Step counts (hourly totals from Health, plus a live pedometer top-up for the last 2 h).
     var steps: [AOMetricSample] = []
+    /// Your usual bedtime, as time after the noon before waking (23:30 is 11.5 h); nil until
+    /// there are enough nights. Worked out once a day when learning (see `usualBedtime`).
+    var usualBedtime: TimeInterval? = nil
 }
 
 // MARK: - Signals
@@ -111,6 +123,9 @@ struct AOSignal: Hashable, Codable, Comparable {
     /// The first 3 hours after you get up, whenever that is ("feet on the floor"): insulin needs
     /// often rise on waking. Loop's schedule assumes a fixed clock time; this follows your day.
     static let justWoke = AOSignal(id: "justWoke")
+    /// The day after going to bed well after your usual time (from phone steps, or sleep data
+    /// when there is any). Starts neutral: it does nothing until the learner sees a pattern.
+    static let lateNight = AOSignal(id: "lateNight")
 
     static func siteLocation(_ name: String) -> AOSignal {
         AOSignal(id: locationPrefix + name.trimmingCharacters(in: .whitespaces).lowercased())
@@ -137,6 +152,7 @@ struct AOSignal: Hashable, Codable, Comparable {
         case .weekend: return "Weekend"
         case .recentMovement: return "Moving around (last 2 h)"
         case .justWoke: return "Just woke up (first 3 h)"
+        case .lateNight: return "Late night (bed 90+ min later than usual)"
         default:
             if id.hasPrefix(Self.locationPrefix) {
                 return "Site: " + id.dropFirst(Self.locationPrefix.count).capitalized
@@ -170,6 +186,14 @@ struct AOSignalRules {
     var quietHours = 5
     var quietSteps: Double = 30
     var wakeSteps: Double = 60
+    /// Getting up briefly in the night (one hour under this many steps between quiet stretches)
+    /// doesn't end the night when working out bedtime.
+    var nightInterruptionSteps: Double = 300
+    /// "Late night": bedtime this much later than your usual one; active this long after waking.
+    var lateNightMargin: TimeInterval = 90 * 60
+    var lateNightEffectWindow: TimeInterval = 8 * 3600
+    var bedtimeBaselineDays = 28
+    var minBedtimeNights = 7
     var minBaselineSamples = 7
     var calendar = Calendar.current
 
@@ -187,6 +211,7 @@ struct AOSignalRules {
             }
         }
         var nights: [AOSleepNight] = []
+        var clusterStart: Date?
         var clusterEnd: Date?
         var clusterTotal: TimeInterval = 0
         for interval in merged {
@@ -195,14 +220,15 @@ struct AOSignalRules {
                 clusterEnd = interval.end
             } else {
                 if let end = clusterEnd, clusterTotal >= minNightDuration {
-                    nights.append(AOSleepNight(wake: end, asleepDuration: clusterTotal))
+                    nights.append(AOSleepNight(wake: end, asleepDuration: clusterTotal, bedtime: clusterStart))
                 }
+                clusterStart = interval.start
                 clusterEnd = interval.end
                 clusterTotal = interval.end.timeIntervalSince(interval.start)
             }
         }
         if let end = clusterEnd, clusterTotal >= minNightDuration {
-            nights.append(AOSleepNight(wake: end, asleepDuration: clusterTotal))
+            nights.append(AOSleepNight(wake: end, asleepDuration: clusterTotal, bedtime: clusterStart))
         }
         return nights
     }
@@ -246,27 +272,98 @@ struct AOSignalRules {
     /// Hours with no step data count as quiet. Only finished-enough hours are counted: hourly
     /// samples are stamped mid-hour, plus a live top-up stamped just before now.
     func wakeFromSteps(_ samples: [AOMetricSample], before date: Date) -> Date? {
+        nightFromSteps(samples, before: date)?.wake
+    }
+
+    /// The latest night in phone steps before `date` (looking back `lookbackHours`): waking as in
+    /// `wakeFromSteps`, bedtime at the start of the quiet stretch before it. A brief get-up in the
+    /// night (one hour under `nightInterruptionSteps` between quiet stretches of 2 h+) is skipped over.
+    func nightFromSteps(_ samples: [AOMetricSample], before date: Date, lookbackHours: Int = 18) -> AOStepNight? {
         guard let endHour = calendar.dateInterval(of: .hour, for: date)?.start else { return nil }
-        let startHour = endHour.addingTimeInterval(-18 * 3600)
+        let startHour = endHour.addingTimeInterval(-Double(lookbackHours) * 3600)
         var perHour: [Date: Double] = [:]
         for s in samples where s.date >= startHour && s.date < date {
             guard let hour = calendar.dateInterval(of: .hour, for: s.date)?.start else { continue }
             perHour[hour, default: 0] += s.value
         }
-        var wake: Date?
-        var quietRun = 0
+        var hours: [(start: Date, steps: Double)] = []
         var hour = startHour
         while hour <= endHour {
-            let steps = perHour[hour] ?? 0
+            hours.append((start: hour, steps: perHour[hour] ?? 0))
+            hour = hour.addingTimeInterval(3600)
+        }
+        let stepValues = hours.map { $0.steps }
+        var night: AOStepNight?
+        var quietRun = 0
+        for i in hours.indices {
+            let steps = hours[i].steps
             if steps < quietSteps {
                 quietRun += 1
             } else {
-                if steps >= wakeSteps && quietRun >= quietHours { wake = hour }
+                if steps >= wakeSteps && quietRun >= quietHours {
+                    night = AOStepNight(bedtime: bedtimeIndex(stepValues, quietStart: i - quietRun).map { hours[$0].start },
+                                        wake: hours[i].start)
+                }
                 quietRun = 0
             }
-            hour = hour.addingTimeInterval(3600)
         }
-        return wake
+        return night
+    }
+
+    /// Index of the first quiet hour of the night whose last quiet stretch starts at `quietStart`,
+    /// or nil if the night may have started before the hours looked at.
+    private func bedtimeIndex(_ steps: [Double], quietStart: Int) -> Int? {
+        var start = quietStart
+        while true {
+            let gap = start - 1
+            guard gap >= 0 else { return nil }
+            guard steps[gap] < nightInterruptionSteps else { return start }
+            var k = gap - 1, run = 0
+            while k >= 0 && steps[k] < quietSteps { run += 1; k -= 1 }
+            guard run >= 2 else { return start }
+            guard k >= 0 else { return nil }
+            start = gap - run
+        }
+    }
+
+    // MARK: Bedtime
+
+    /// The last night before `date` with a known bedtime and a wake within the last 18 h:
+    /// from sleep data when there is any, otherwise from phone steps.
+    func lastNight(before date: Date, context c: AOContext) -> (bedtime: Date, wake: Date)? {
+        if let night = c.nights.last(where: { $0.wake <= date && date.timeIntervalSince($0.wake) < 18 * 3600 }),
+           let bedtime = night.bedtime {
+            return (bedtime, night.wake)
+        }
+        // Look back far enough to see the evening before a long night, up to 8 h after waking.
+        guard let night = nightFromSteps(c.steps, before: date, lookbackHours: 30),
+              let bedtime = night.bedtime, date.timeIntervalSince(night.wake) < 18 * 3600 else { return nil }
+        return (bedtime, night.wake)
+    }
+
+    /// Bedtime as time after the noon before waking: 23:30 is 11.5 h, 01:00 is 13 h.
+    func bedtimeOffset(_ bedtime: Date, wake: Date) -> TimeInterval {
+        bedtime.timeIntervalSince(calendar.startOfDay(for: wake).addingTimeInterval(-12 * 3600))
+    }
+
+    /// Your usual bedtime (median over the last `bedtimeBaselineDays` nights before `date`), as
+    /// `bedtimeOffset`; nil with fewer than `minBedtimeNights` nights. Heavier than a signal
+    /// check, so it's worked out once when learning and stored in the context.
+    func usualBedtime(context c: AOContext, before date: Date) -> TimeInterval? {
+        let today = calendar.startOfDay(for: date)
+        var offsets: [TimeInterval] = []
+        for d in 1...max(1, bedtimeBaselineDays) {
+            guard let day = calendar.date(byAdding: .day, value: -d, to: today) else { continue }
+            // The night that ended on the morning of `day`.
+            let probe = day.addingTimeInterval(15 * 3600)
+            guard let night = lastNight(before: probe, context: c),
+                  calendar.isDate(night.wake, inSameDayAs: day) else { continue }
+            offsets.append(bedtimeOffset(night.bedtime, wake: night.wake))
+        }
+        guard offsets.count >= minBedtimeNights else { return nil }
+        let sorted = offsets.sorted()
+        let mid = sorted.count / 2
+        return sorted.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
     }
 
     // MARK: Active signals
@@ -328,6 +425,12 @@ struct AOSignalRules {
 
         if let wake = lastWake(before: date, context: c), date.timeIntervalSince(wake) < justWokeWindow {
             result[.justWoke] = wake
+        }
+
+        if let usual = c.usualBedtime, let night = lastNight(before: date, context: c),
+           date.timeIntervalSince(night.wake) < lateNightEffectWindow,
+           bedtimeOffset(night.bedtime, wake: night.wake) >= usual + lateNightMargin {
+            result[.lateNight] = night.wake
         }
 
         // Weekend is not used as a signal: in simulation it produced false patterns
