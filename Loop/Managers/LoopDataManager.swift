@@ -1845,11 +1845,14 @@ extension LoopDataManager {
                 }
 
                 // Create dosing strategy based on user setting
-                let applicationFactorStrategy: ApplicationFactorStrategy = strength.isManaged
-                    ? DosingStrengthApplicationFactorStrategy(level: strength.level)
-                    : UserDefaults.standard.glucoseBasedApplicationFactorEnabled
-                        ? GlucoseBasedApplicationFactorStrategy()
-                        : ConstantApplicationFactorStrategy()
+                let applicationFactorStrategy: ApplicationFactorStrategy
+                if strength.isManaged {
+                    applicationFactorStrategy = DosingStrengthApplicationFactorStrategy(level: strength.level)
+                } else if UserDefaults.standard.glucoseBasedApplicationFactorEnabled {
+                    applicationFactorStrategy = GlucoseBasedApplicationFactorStrategy()
+                } else {
+                    applicationFactorStrategy = ConstantApplicationFactorStrategy()
+                }
 
                 let correctionRangeSchedule = settings.effectiveGlucoseTargetRangeSchedule()
 
