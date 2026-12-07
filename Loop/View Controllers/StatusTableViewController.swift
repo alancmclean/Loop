@@ -292,6 +292,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         default:
             state = .idle
         }
+        if case .delivering = state {} else if let sheet = cancelBolusSheet, sheet.presentingViewController != nil {
+            sheet.dismiss(animated: true)   // the bolus ended or is already canceling
+        }
         if homeModel.bolus != state {
             let finished = homeModel.bolus != .idle && state == .idle
             homeModel.bolus = state
@@ -330,6 +333,29 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 }
             }
         }
+    }
+
+    private weak var cancelBolusSheet: UIAlertController?
+
+    /// "Cancel this bolus?" with how much has gone in so far, then cancels.
+    private func confirmCancelBolus() {
+        guard case .bolusing(let dose) = statusRowMode, presentedViewController == nil else { return }
+        let delivered = bolusProgressReporter?.progress.deliveredUnits ?? 0
+        let message = String(format: NSLocalizedString("%1$@ of %2$@ U delivered so far.", comment: "Home bolus panel: cancel confirmation message (1: delivered units, 2: total units)"),
+                             homeModel.formatUnits(delivered), homeModel.formatUnits(dose.programmedUnits))
+        let sheet = UIAlertController(title: NSLocalizedString("Cancel this bolus?", comment: "Home bolus panel: cancel confirmation title"),
+                                      message: message, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: NSLocalizedString("Cancel Bolus", comment: "Home bolus panel: confirm cancel"), style: .destructive) { [weak self] _ in
+            self?.cancelBolus()
+        })
+        sheet.addAction(UIAlertAction(title: NSLocalizedString("Keep Delivering", comment: "Home bolus panel: dismiss cancel"), style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        cancelBolusSheet = sheet
+        present(sheet, animated: true)
     }
 
     private func cancelBolus() {
@@ -1002,7 +1028,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             self?.performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: nil)
         }
         homeModel.onCancelBolus = { [weak self] in
-            self?.cancelBolus()
+            self?.confirmCancelBolus()
         }
         homeModel.onResumeInsulin = { [weak self] in
             self?.resumeInsulin()
