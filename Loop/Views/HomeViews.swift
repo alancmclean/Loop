@@ -1457,12 +1457,15 @@ struct HomeGlucoseChartView: View {
         let spanHours = window.upperBound.timeIntervalSince(window.lowerBound) / 3600
         let stride = [1, 2, 3, 4, 6, 8, 12].first { spanHours / Double($0) <= 4 } ?? 12
         let margin: TimeInterval = min(25 * 60, spanHours * 3600 * 0.07)
+        // Hour labels start at their tick and run right, so the right edge needs room for a
+        // whole label ("12 PM" is about a tenth of the width); otherwise it gets cut off.
+        let trailingMargin = max(margin, spanHours * 3600 * 0.1)
         guard var hour = calendar.dateInterval(of: .hour, for: window.lowerBound)?.end else { return [] }
         var ticks: [Date] = []
         while hour < window.upperBound {
             if calendar.component(.hour, from: hour) % stride == 0,
                hour.timeIntervalSince(window.lowerBound) >= margin,
-               window.upperBound.timeIntervalSince(hour) >= margin {
+               window.upperBound.timeIntervalSince(hour) >= trailingMargin {
                 ticks.append(hour)
             }
             hour = hour.addingTimeInterval(3600)
