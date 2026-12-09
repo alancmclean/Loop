@@ -365,8 +365,27 @@ final class HomeStatsTests: XCTestCase {
                          HomeChartPoint(date: now, value: 150),
                          HomeChartPoint(date: now.addingTimeInterval(-10 * hour), value: 300)] // off screen: ignored
         model.targetRange = 100...120
-        // 95 − 20 → 75 → down to 60; 150 + 20 → 170 → up to 180.
-        XCTAssertEqual(model.yDomain, 60...180)
+        // 95 − 20 → 75 → down to 60; 150 + 10 → 160 → up to the next 10: 160.
+        XCTAssertEqual(model.yDomain, 60...160)
+    }
+
+    func testYDomainLeavesOnlyHalfAStepAboveTheHighest() {
+        let model = HomeViewModel()
+        model.unit = .milligramsPerDeciliter
+        model.setViewport(start: -3 * hour, span: 6 * hour)
+        let now = Date()
+        model.glucose = [HomeChartPoint(date: now.addingTimeInterval(-hour), value: 205),
+                         HomeChartPoint(date: now, value: 167)]
+        model.targetRange = 100...120
+        // 205 + 10 → 215 → up to 220 (it was 240: a fifth of the chart left empty at the top).
+        XCTAssertEqual(model.yDomain, 80...220)
+
+        model.unit = .millimolesPerLiter
+        model.glucose = [HomeChartPoint(date: now.addingTimeInterval(-hour), value: 11.3),
+                         HomeChartPoint(date: now, value: 9.3)]
+        model.targetRange = 5.6...6.7
+        // 11.3 + 0.5 → 11.8 → up to 12.0; 5.6 − 1 → 4.6 → down to 4.
+        XCTAssertEqual(model.yDomain, 4...12)
     }
 
     // MARK: - Zoom and scroll

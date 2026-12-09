@@ -327,9 +327,12 @@ final class HomeViewModel: ObservableObject {
             + visibleBins.map(\.low) + visibleBins.map(\.high)
             + [targetRange?.lowerBound, targetRange?.upperBound].compactMap { $0 }
         let step = mgdl ? 20.0 : 1.0
+        // Room below for lows; only half a step above (rounded to half steps), so the
+        // line isn't squeezed under empty space at the top.
+        let half = step / 2
         let lo = ((values.min() ?? (mgdl ? 70 : 4)) - step) / step
-        let hi = ((values.max() ?? (mgdl ? 180 : 10)) + step) / step
-        return max(0, lo.rounded(.down) * step)...(hi.rounded(.up) * step)
+        let hi = ((values.max() ?? (mgdl ? 180 : 10)) + half) / half
+        return max(0, lo.rounded(.down) * step)...(hi.rounded(.up) * half)
     }
 
     /// Today's readings, split wherever the sensor had a gap so the line doesn't bridge it.
@@ -1173,17 +1176,10 @@ struct HomeGlucoseChartView: View {
                         .interpolationMethod(.catmullRom)
                 }
 
-                // Value labels sit inside the plot, on their gridlines, so the chart can run edge to edge.
                 ForEach(yTicks, id: \.self) { value in
                     RuleMark(y: .value("Grid", value))
                         .foregroundStyle(HomeTheme.muted.opacity(0.14))
                         .lineStyle(StrokeStyle(lineWidth: 0.5))
-                        .annotation(position: .top, alignment: .leading, spacing: 1) {
-                            Text(model.format(value))
-                                .homeStyle(.caption)
-                                .foregroundColor(HomeTheme.muted)
-                                .padding(.leading, 22)
-                        }
                 }
 
                 RuleMark(x: .value("Now", now))
@@ -1212,6 +1208,25 @@ struct HomeGlucoseChartView: View {
                     PointMark(x: .value("Time", latest.date), y: .value("Glucose", latest.value))
                         .foregroundStyle(HomeTheme.today)
                         .symbolSize(70)
+                }
+
+                // Value labels sit inside the plot, on their gridlines, so the chart can run edge to
+                // edge. Added last so they draw over today's line, with a soft halo in the
+                // background colour so a line passing behind never cuts through the numbers.
+                ForEach(yTicks, id: \.self) { value in
+                    RuleMark(y: .value("Label", value))
+                        .foregroundStyle(Color.clear)
+                        .lineStyle(StrokeStyle(lineWidth: 0))
+                        .annotation(position: .top, alignment: .leading, spacing: 1) {
+                            Text(model.format(value))
+                                .homeStyle(.caption)
+                                .foregroundColor(HomeTheme.muted)
+                                .shadow(color: HomeTheme.ground, radius: 1)
+                                .shadow(color: HomeTheme.ground, radius: 2)
+                                .shadow(color: HomeTheme.ground, radius: 3)
+                                .padding(.leading, 22)
+                                .accessibilityHidden(true)
+                        }
                 }
 
                 if let scrub = scrub {
@@ -1442,12 +1457,15 @@ struct HomeGlucoseChartView: View {
         let spanHours = window.upperBound.timeIntervalSince(window.lowerBound) / 3600
         let stride = [1, 2, 3, 4, 6, 8, 12].first { spanHours / Double($0) <= 4 } ?? 12
         let margin: TimeInterval = min(25 * 60, spanHours * 3600 * 0.07)
+        // Hour labels start at their tick and run right, so the right edge needs room for a
+        // whole label ("12 PM" is about a tenth of the width); otherwise it gets cut off.
+        let trailingMargin = max(margin, spanHours * 3600 * 0.1)
         guard var hour = calendar.dateInterval(of: .hour, for: window.lowerBound)?.end else { return [] }
         var ticks: [Date] = []
         while hour < window.upperBound {
             if calendar.component(.hour, from: hour) % stride == 0,
                hour.timeIntervalSince(window.lowerBound) >= margin,
-               window.upperBound.timeIntervalSince(hour) >= margin {
+               window.upperBound.timeIntervalSince(hour) >= trailingMargin {
                 ticks.append(hour)
             }
             hour = hour.addingTimeInterval(3600)
