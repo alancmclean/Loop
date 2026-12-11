@@ -1211,8 +1211,10 @@ struct HomeGlucoseChartView: View {
                 }
 
                 // Value labels sit inside the plot, on their gridlines, so the chart can run edge to
-                // edge. Added last so they draw over today's line, with a soft halo in the
-                // background colour so a line passing behind never cuts through the numbers.
+                // edge. Added last so they draw over today's line, on a small chip filled with
+                // whatever is behind it (the screen, or the green target band). A line passing
+                // behind is cut cleanly at the chip's edge, like a label on a map, instead of
+                // fading into a blurred halo.
                 ForEach(yTicks, id: \.self) { value in
                     RuleMark(y: .value("Label", value))
                         .foregroundStyle(Color.clear)
@@ -1221,10 +1223,12 @@ struct HomeGlucoseChartView: View {
                             Text(model.format(value))
                                 .homeStyle(.caption)
                                 .foregroundColor(HomeTheme.muted)
-                                .shadow(color: HomeTheme.ground, radius: 1)
-                                .shadow(color: HomeTheme.ground, radius: 2)
-                                .shadow(color: HomeTheme.ground, radius: 3)
-                                .padding(.leading, 22)
+                                .padding(.horizontal, Self.labelChipPadding)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Self.labelChipFill(for: value, targetRange: model.targetRange, yDomain: yDomain))
+                                )
+                                .padding(.leading, 22 - Self.labelChipPadding)
                                 .accessibilityHidden(true)
                         }
                 }
@@ -1471,6 +1475,23 @@ struct HomeGlucoseChartView: View {
             hour = hour.addingTimeInterval(3600)
         }
         return ticks
+    }
+
+    /// Room either side of a y label's number on its chip.
+    static let labelChipPadding: CGFloat = 4
+
+    /// A y label's chip matches what it sits on: the green target band when the label (drawn just
+    /// above its gridline) is inside the band, otherwise the screen background.
+    static func labelChipFill(for value: Double, targetRange: ClosedRange<Double>?, yDomain: ClosedRange<Double>) -> Color {
+        labelSitsInTargetBand(value, targetRange: targetRange, yDomain: yDomain) ? HomeTheme.greenSoft : HomeTheme.ground
+    }
+
+    /// Whether the middle of a y label (about 2% of the chart's height above its gridline)
+    /// falls inside the target range.
+    static func labelSitsInTargetBand(_ value: Double, targetRange: ClosedRange<Double>?, yDomain: ClosedRange<Double>) -> Bool {
+        guard let range = targetRange else { return false }
+        let labelMiddle = value + (yDomain.upperBound - yDomain.lowerBound) * 0.02
+        return range.contains(labelMiddle)
     }
 
     /// Two or three round values inside the y range (away from its edges) for the inside labels.

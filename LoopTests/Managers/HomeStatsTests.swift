@@ -435,6 +435,24 @@ final class HomeStatsTests: XCTestCase {
         model.showNow()
         XCTAssertEqual(model.start, -14 * hour, accuracy: 1e-6)   // 6 h ahead (all of the prediction), 14 h back
     }
+
+    // MARK: - Chart y labels
+
+    func testYLabelChipMatchesTheTargetBandBehindIt() {
+        let domain = 70.0...220.0   // 2% of the height = 3 mg/dL
+        let band = 100.0...120.0
+        // "100" sits just above its gridline, inside the band.
+        XCTAssertTrue(HomeGlucoseChartView.labelSitsInTargetBand(100, targetRange: band, yDomain: domain))
+        // "150" and "200" are on the screen background.
+        XCTAssertFalse(HomeGlucoseChartView.labelSitsInTargetBand(150, targetRange: band, yDomain: domain))
+        XCTAssertFalse(HomeGlucoseChartView.labelSitsInTargetBand(200, targetRange: band, yDomain: domain))
+        // A label on the band's top edge is drawn above the band.
+        XCTAssertFalse(HomeGlucoseChartView.labelSitsInTargetBand(120, targetRange: band, yDomain: domain))
+        // A gridline just below the band still puts the label's middle inside it.
+        XCTAssertTrue(HomeGlucoseChartView.labelSitsInTargetBand(98, targetRange: band, yDomain: domain))
+        // No target range: always the background.
+        XCTAssertFalse(HomeGlucoseChartView.labelSitsInTargetBand(100, targetRange: nil, yDomain: domain))
+    }
 }
 
 // MARK: - Insulin history screen
