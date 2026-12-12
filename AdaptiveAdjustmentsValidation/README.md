@@ -175,3 +175,16 @@ down only for >6% below 70 or >1% below 54, and for ordinary lows never below Ba
 
 Highs first undoes the extra time high of 6a. Within 14 days it ended most patients at levels 3–5;
 starting at level 5 (Strong) gives the fewest highs.
+
+## Stuck high and the episode breakdown (Dec 2026, not simulated yet)
+- **Stuck high** (`AOStuckHighDetector`): above 180 for 2 h+, at least the usual insulin on board for the
+  hour (and 2 U), not coming down over 30 min. It can't go through the hourly learner: picked out by high
+  glucose with insulin, the learner's "insulin + glucose left above baseline" estimate would always read
+  as "needed more". It is judged by what happened next instead: a low within 5 h → 0.85, still above 180
+  3 h after it came on (no low) → 1.15, otherwise 1.0; episodes with a meal around them are left out.
+  Median, shrunk toward 1.0, nothing below the minimum episodes. Loop mode only. On Alan's earlier data
+  (`rollercoaster.py`) 40% of highs were followed by a low within 5 h, so it may well learn a *decrease*.
+- **Episode breakdown**: the learner now records every episode it saw and why unusable ones were left
+  out (near a meal or bolus, alongside another signal, nothing to compare). Suspected gap: "just woke"
+  hours usually fall near breakfast, and "moving around" overlaps them, so it may rarely reach 3 usable
+  episodes. The settings screen now shows this on the phone.

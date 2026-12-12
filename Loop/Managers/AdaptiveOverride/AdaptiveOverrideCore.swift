@@ -126,6 +126,10 @@ struct AOSignal: Hashable, Codable, Comparable {
     /// The day after going to bed well after your usual time (from phone steps, or sleep data
     /// when there is any). Starts neutral: it does nothing until the learner sees a pattern.
     static let lateNight = AOSignal(id: "lateNight")
+    /// Above 180 for 2 h+ with at least your usual insulin on board, and not coming down.
+    /// Not learned from hourly buckets like the others (it's picked out by high glucose, so that
+    /// would always read as "needed more"): see `AOStuckHighDetector`. Starts neutral.
+    static let stuckHigh = AOSignal(id: "stuckHigh")
 
     static func siteLocation(_ name: String) -> AOSignal {
         AOSignal(id: locationPrefix + name.trimmingCharacters(in: .whitespaces).lowercased())
@@ -153,6 +157,7 @@ struct AOSignal: Hashable, Codable, Comparable {
         case .recentMovement: return "Moving around (last 2 h)"
         case .justWoke: return "Just woke up (first 3 h)"
         case .lateNight: return "Late night (bed 90+ min later than usual)"
+        case .stuckHigh: return "Stuck high (2 h+ above 180 with insulin on board)"
         default:
             if id.hasPrefix(Self.locationPrefix) {
                 return "Site: " + id.dropFirst(Self.locationPrefix.count).capitalized
@@ -758,6 +763,121 @@ struct AOSiteFailureDetector {
         let range = now.addingTimeInterval(-window)..<now
         let delivered = doses.reduce(0.0) { $0 + AOPatternLearner.units(of: $1, in: range) }
         return scheduledBasalUnits > 0 && delivered >= minInsulinRatio * scheduledBasalUnits
+    }
+}
+
+// MARK: - Stuck high
+
+/// "Stuck high": above `thresholdMgdl` for `minDuration` or more, at least the usual insulin on
+/// board for the time of day, and not coming down over the last 30 minutes. It may be temporary
+/// resistance (stress, a sticky site, being unwell) — or a meal, or insulin that is about to
+/// land, which is how corrections turn into lows.
+///
+/// So it is judged only by what happened *after* past episodes, never by how high they were:
+/// a low within `lowWindow` counts as "needed less" (`lowEstimate`), still high `checkAfter`
+/// later with no low counts as "needed more" (`stillHighEstimate`), anything else as "about
+/// right". Episodes with a meal around them are left out. The estimates then go through the
+/// pattern learner's usual rules (needs a few episodes, median, shrunk toward 100%, clamped),
+/// and the live adjustment through all the usual guards (no increase while low or falling or
+/// with a suspected site problem, overall limits, 5% steps).
+struct AOStuckHighDetector {
+    var thresholdMgdl = 180.0
+    var minDuration: TimeInterval = 2 * 3600
+    /// Glucose this much lower than 30 minutes ago counts as coming down (signal off).
+    var maxDropOver30Min = 5.0
+    /// Readings further apart than this end a high stretch.
+    var maxGap: TimeInterval = 20 * 60
+    /// Insulin on board needed at least: the usual for that hour, and never less than this.
+    var minIOB = 2.0
+    var lowWindow: TimeInterval = 5 * 3600
+    var checkAfter: TimeInterval = 3 * 3600
+    var stillHighEstimate = 1.15
+    var lowEstimate = 0.85
+
+    struct Episode: Equatable {
+        /// When the high stretch began (identifies the episode).
+        let stretchStart: Date
+        /// When the signal first came on in it.
+        let onset: Date
+    }
+
+    func requiredIOB(typical: Double?) -> Double { max(minIOB, typical ?? 0) }
+
+    /// Signal on at `now`: the start of the high stretch, else nil.
+    func activeStretch(now: Date, glucose: [AOGlucosePoint], doses: [AOInsulinDose], requiredIOB: Double) -> Date? {
+        let g = glucose.filter { $0.date <= now }.sorted { $0.date < $1.date }
+        guard let latest = g.last, now.timeIntervalSince(latest.date) <= 15 * 60, latest.mgdl > thresholdMgdl else { return nil }
+        var start = latest.date
+        for p in g.dropLast().reversed() {
+            guard p.mgdl > thresholdMgdl, start.timeIntervalSince(p.date) <= maxGap else { break }
+            start = p.date
+        }
+        guard notComingDown(latest: latest, sorted: g),
+              now.timeIntervalSince(start) >= minDuration,
+              AOInsulinModel.onBoard(doses.filter { $0.start <= now }, at: now) >= requiredIOB else { return nil }
+        return start
+    }
+
+    private func notComingDown(latest: AOGlucosePoint, sorted g: [AOGlucosePoint]) -> Bool {
+        guard let earlier = g.last(where: { $0.date <= latest.date.addingTimeInterval(-30 * 60) }),
+              latest.date.timeIntervalSince(earlier.date) <= 45 * 60 else { return false }
+        return latest.mgdl >= earlier.mgdl - maxDropOver30Min
+    }
+
+    /// Past episodes (one per high stretch, at the first moment the signal came on).
+    func episodes(glucose: [AOGlucosePoint], doses: [AOInsulinDose], requiredIOB: (Date) -> Double) -> [Episode] {
+        let g = glucose.sorted { $0.date < $1.date }
+        let d = doses.sorted { $0.start < $1.start }
+        var result: [Episode] = []
+        var stretchStart: Date?
+        var counted = false
+        var doseLow = 0
+        for i in g.indices {
+            let p = g[i]
+            if p.mgdl > thresholdMgdl {
+                if stretchStart == nil || i == 0 || p.date.timeIntervalSince(g[i - 1].date) > maxGap || g[i - 1].mgdl <= thresholdMgdl {
+                    stretchStart = p.date
+                    counted = false
+                }
+            } else {
+                stretchStart = nil
+                continue
+            }
+            guard let start = stretchStart, !counted, p.date.timeIntervalSince(start) >= minDuration,
+                  notComingDown(latest: p, sorted: Array(g[max(0, i - 12)...i])) else { continue }
+            // Insulin on board at this moment (doses from the last 7 h are enough).
+            while doseLow < d.count && d[doseLow].start < p.date.addingTimeInterval(-7 * 3600) { doseLow += 1 }
+            var recent: [AOInsulinDose] = []
+            var k = doseLow
+            while k < d.count && d[k].start <= p.date { recent.append(d[k]); k += 1 }
+            guard AOInsulinModel.onBoard(recent, at: p.date) >= requiredIOB(p.date) else { continue }
+            result.append(Episode(stretchStart: start, onset: p.date))
+            counted = true
+        }
+        return result
+    }
+
+    enum Outcome: Equatable {
+        case estimate(Double)
+        /// A meal around it explains the high.
+        case nearMeal
+        /// Not enough time (or readings) since to judge.
+        case tooSoon
+    }
+
+    /// What happened after an episode, as an insulin-need estimate.
+    func outcome(of episode: Episode, glucose: [AOGlucosePoint], meals: [Date]) -> Outcome {
+        let onset = episode.onset
+        if meals.contains(where: { $0 >= episode.stretchStart.addingTimeInterval(-3600) && $0 <= onset.addingTimeInterval(checkAfter) }) {
+            return .nearMeal
+        }
+        let after = glucose.filter { $0.date > onset && $0.date <= onset.addingTimeInterval(lowWindow) }
+        if after.contains(where: { $0.mgdl < 70 }) { return .estimate(lowEstimate) }
+        guard let last = glucose.map(\.date).max(), last >= onset.addingTimeInterval(lowWindow) else { return .tooSoon }
+        let target = onset.addingTimeInterval(checkAfter)
+        guard let check = after.min(by: { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) }),
+              abs(check.date.timeIntervalSince(target)) <= 15 * 60 else { return .tooSoon }
+        return .estimate(check.mgdl > thresholdMgdl ? stillHighEstimate : 1.0)
     }
 }
 

@@ -263,7 +263,7 @@ struct AdaptiveOverrideView: View {
     }
 
     private var patternsSection: some View {
-        Section(header: Text("Your patterns"), footer: Text("Insulin needed while each signal was active, compared with normal hours at the same time of day. Meal hours are left out, so carb counts don't affect these. A signal needs at least 3 episodes before it does anything.")) {
+        Section(header: Text("Your patterns"), footer: Text("Insulin needed while each signal was active, compared with normal hours at the same time of day. Hours near meals and boluses are left out, so carb counts don't affect these, and so are hours when another signal was active too. A signal needs at least 3 usable episodes before it does anything.\n\nStuck high is judged differently: by what happened next. Still high 3 hours later with no low means a little more insulin; a low within 5 hours means a little less.")) {
             if viewModel.factors.signals.isEmpty {
                 Text("Learning… needs a few days of data.").foregroundColor(.secondary)
             }
@@ -272,9 +272,11 @@ struct AdaptiveOverrideView: View {
                                      set: { viewModel.setSignal(signal, enabled: $0) })) {
                     VStack(alignment: .leading) {
                         Text(signal.displayName)
-                        let n = viewModel.factors.episodes[signal.id] ?? 0
-                        Text(viewModel.factors.factors[signal.id].map { "\(pct($0)) · \(n) episodes" } ?? "Not enough data (\(n) episodes)")
+                        Text(viewModel.factors.episodeSummary(for: signal))
                             .font(.footnote).foregroundColor(.secondary)
+                        if let skipped = viewModel.factors.skipSummary(for: signal) {
+                            Text(skipped).font(.footnote).foregroundColor(.secondary)
+                        }
                     }
                 }
             }
