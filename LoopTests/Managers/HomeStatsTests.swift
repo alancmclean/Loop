@@ -453,6 +453,16 @@ final class HomeStatsTests: XCTestCase {
         // No target range: always the background.
         XCTAssertFalse(HomeGlucoseChartView.labelSitsInTargetBand(100, targetRange: nil, yDomain: domain))
     }
+
+    func testTargetLabelShowsRangeOrSingleValue() {
+        let mgdl: (Double) -> String = { String(Int($0.rounded())) }
+        let mmol: (Double) -> String = { String(format: "%.1f", $0) }
+        XCTAssertEqual(HomeGlucoseChartView.targetText(100...120, format: mgdl), "Target 100–120")
+        XCTAssertEqual(HomeGlucoseChartView.targetText(110...110, format: mgdl), "Target 110")
+        XCTAssertEqual(HomeGlucoseChartView.targetText(5.56...6.66, format: mmol), "Target 5.6–6.7")
+        // Values that round to the same number show once.
+        XCTAssertEqual(HomeGlucoseChartView.targetText(109.8...110.2, format: mgdl), "Target 110")
+    }
 }
 
 // MARK: - Insulin history screen
