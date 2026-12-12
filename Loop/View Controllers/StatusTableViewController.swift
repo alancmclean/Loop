@@ -1016,11 +1016,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }()
 
     private func configureHomeModel() {
-        homeModel.onChartTap = { [weak self] in
-            guard let self = self,
-                  self.automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled else { return }
-            self.performSegue(withIdentifier: PredictionTableViewController.className, sender: nil)
-        }
         homeModel.onInsulinTap = { [weak self] in
             self?.presentInsulinHistory()
         }

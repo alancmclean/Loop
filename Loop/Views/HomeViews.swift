@@ -36,6 +36,8 @@ enum HomeTheme {
     static let coral = Color(uiColor: coralUI)
     static let green = Color(uiColor: dynamic(0x0B9B72, 0x2FC896))
     static let greenSoft = Color(uiColor: dynamic(0xE6F6EF, 0x14302A))
+    /// Text on the green target band: darker than `green` in light mode so small type stays readable.
+    static let greenInk = Color(uiColor: dynamic(0x08795A, 0x2FC896))
     static let redText = Color(uiColor: dynamic(0xB0122E, 0xFF8A9C))
     static let prediction = Color(uiColor: dynamic(0x7F96D9, 0x7187C4))
 
@@ -199,7 +201,6 @@ final class HomeViewModel: ObservableObject {
 
     @Published var unit: HKUnit = .milligramsPerDeciliter
 
-    var onChartTap: () -> Void = {}
     var onInsulinTap: () -> Void = {}
     var onCarbsTap: () -> Void = {}
     /// Tapped the bolus panel while delivering: the view controller asks to confirm, then cancels.
@@ -1210,6 +1211,25 @@ struct HomeGlucoseChartView: View {
                         .symbolSize(70)
                 }
 
+                // Your target, named on the green band at the right edge so the band reads as a
+                // reference rather than decoration. Drawn over the lines, on a chip of the band's
+                // own green, like the y labels.
+                if let range = model.targetRange {
+                    RuleMark(y: .value("Target", range.upperBound))
+                        .foregroundStyle(Color.clear)
+                        .lineStyle(StrokeStyle(lineWidth: 0))
+                        .annotation(position: .bottom, alignment: .trailing, spacing: 2) {
+                            Text(Self.targetText(range, format: model.format))
+                                .homeStyle(.caption)
+                                .foregroundColor(HomeTheme.greenInk)
+                                .monospacedDigit()
+                                .padding(.horizontal, Self.labelChipPadding)
+                                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(HomeTheme.greenSoft))
+                                .padding(.trailing, HomeLayout.edge - Self.labelChipPadding)
+                                .accessibilityHidden(true)
+                        }
+                }
+
                 // Value labels sit inside the plot, on their gridlines, so the chart can run edge to
                 // edge. Added last so they draw over today's line, on a small chip filled with
                 // whatever is behind it (the screen, or the green target band). A line passing
@@ -1270,7 +1290,8 @@ struct HomeGlucoseChartView: View {
                     ZStack(alignment: .topLeading) {
                         if !staticRender {
                         HomeChartGestureView(
-                            onTap: { model.onChartTap() },
+                            // A tap only stops a glide; it doesn't open anything.
+                            onTap: {},
                             onScrub: { phase, x in handleScrub(phase, x: x, proxy: proxy, plot: plot) },
                             onPinch: { phase, scale, x in handlePinch(phase, scale: scale, x: x, plot: plot) },
                             onPan: { phase, dx in handlePan(phase, dx: dx, plot: plot) }
@@ -1310,9 +1331,8 @@ struct HomeGlucoseChartView: View {
             .sensoryFeedback(.selection, trigger: scrub?.date)
             .sensoryFeedback(.impact(weight: .light), trigger: scrubbing) { _, started in started }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(NSLocalizedString("Glucose chart: today, Loop's prediction, and what usually happens next from here. Opens the prediction details.", comment: "Home chart accessibility label"))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { model.onChartTap() }
+            .accessibilityLabel(NSLocalizedString("Glucose chart: today, Loop's prediction, and what usually happens next from here.", comment: "Home chart accessibility label"))
+            .accessibilityValue(model.targetRange.map { Self.targetText($0, format: model.format) } ?? "")
 
         }
         // No card: the chart sits on the screen background and runs to both edges of the phone.
@@ -1321,7 +1341,7 @@ struct HomeGlucoseChartView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Press and hold, then drag, to read values; a quick tap opens the prediction details.
+    /// Press and hold, then drag, to read values. A tap does nothing (it only stops a glide).
     private func handleScrub(_ phase: HomeChartGestureView.Phase, x: CGFloat, proxy: ChartProxy, plot: CGRect) {
         switch phase {
         case .began, .changed:
@@ -1477,6 +1497,13 @@ struct HomeGlucoseChartView: View {
         return ticks
     }
 
+    /// "Target 100–120", or "Target 110" when the range is a single value (as it shows).
+    static func targetText(_ range: ClosedRange<Double>, format: (Double) -> String) -> String {
+        let low = format(range.lowerBound), high = format(range.upperBound)
+        let value = low == high ? low : "\(low)–\(high)"
+        return String(format: NSLocalizedString("Target %@", comment: "Home chart: label on the target band (1: value or range)"), value)
+    }
+
     /// Room either side of a y label's number on its chip.
     static let labelChipPadding: CGFloat = 4
 
@@ -1573,7 +1600,7 @@ extension EnvironmentValues {
 
 /// The chart's touch handling, in UIKit because SwiftUI can't let a sideways drag give way to
 /// the screen's vertical scroll, or follow the point between two fingers as a pinch moves.
-/// - Tap: opens the prediction details.
+/// - Tap: stops a glide; otherwise nothing.
 /// - Press and hold, then drag: reads values.
 /// - Pinch: zooms time around the fingers (and two fingers sliding move through time).
 /// - Sideways drag: moves through time, gliding on after a flick. Up/down drags scroll the screen.
