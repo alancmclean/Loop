@@ -442,6 +442,15 @@ final class AdaptiveOverrideManager {
             let activitySignals: Set<AOSignal> = [.exerciseEarly, .exerciseLate, .recentMovement]
             var active = Set(activeAll.keys).subtracting(config.disabledSignals)
             if orefActive { active = active.intersection(activitySignals) }
+            // Stuck high: worked out from glucose and insulin on board, not from the context.
+            if !orefActive, !config.disabledSignals.contains(.stuckHigh) {
+                let stuck = AOStuckHighDetector()
+                let hour = rules.calendar.component(.hour, from: now)
+                if stuck.activeStretch(now: now, glucose: glucose, doses: doses,
+                                       requiredIOB: stuck.requiredIOB(typical: typicalIOB[hour])) != nil {
+                    active.insert(.stuckHigh)
+                }
+            }
 
             let recentBuckets = AOBucketBuilder(rules: rules).build(glucose: glucose, doses: doses, context: context, start: dayAgo, end: now)
             let autosens = AOAutosens().estimate(buckets: recentBuckets, now: now,
@@ -724,7 +733,37 @@ final class AdaptiveOverrideManager {
                 doses.filter { $0.start > sampleTime.addingTimeInterval(-7 * 3600) && $0.start <= sampleTime }, at: sampleTime))
             sampleTime = sampleTime.addingTimeInterval(20 * 60)
         }
-        save(iobByHour.compactMapValues { $0.median }, .typicalIOB)
+        let typical = iobByHour.compactMapValues { $0.median }
+        save(typical, .typicalIOB)
+
+        // Stuck high: learned from what happened after past episodes (see AOStuckHighDetector).
+        if isf(at: now) != nil {
+            let stuck = AOStuckHighDetector()
+            let calendar = rules.calendar
+            let episodes = stuck.episodes(glucose: glucose, doses: doses) { stuck.requiredIOB(typical: typical[calendar.component(.hour, from: $0)]) }
+            var estimates: [Double] = []
+            var nearMeal = 0
+            var judged = 0
+            for episode in episodes {
+                switch stuck.outcome(of: episode, glucose: glucose, meals: context.meals) {
+                case .estimate(let e): estimates.append(e); judged += 1
+                case .nearMeal: nearMeal += 1; judged += 1
+                case .tooSoon: break
+                }
+            }
+            var learner = AOPatternLearner()
+            learner.shrinkagePrior = config.learningStrength.patternShrinkage
+            learner.minEpisodes = config.learningStrength.patternMinEpisodes
+            var f = learnedFactors
+            let id = AOSignal.stuckHigh.id
+            f.factors[id] = learner.learnFromOutcomes(estimates)
+            f.episodes[id] = estimates.count
+            f.seen = (f.seen ?? [:]).merging([id: judged]) { $1 }
+            if nearMeal > 0 {
+                f.skipped = (f.skipped ?? [:]).merging([id: [AOEpisodeSkip.nearMealOrBolus.rawValue: nearMeal]]) { $1 }
+            }
+            learnedFactors = f
+        }
 
         // Day summaries for the last 60 days (needs its own, longer fetch of workouts and steps).
         let dayStart = now.addingTimeInterval(-60 * 24 * 3600)

@@ -113,13 +113,60 @@ struct AOBucketBuilder {
 
 struct AOLearnedFactors: Codable, Equatable {
     var factors: [String: Double]
+    /// Episodes the estimate was learned from (usable ones).
     var episodes: [String: Int]
     var learnedAt: Date
+    /// All episodes seen in the learning window, usable or not, and why the unusable ones were
+    /// left out (see `AOEpisodeSkip`). Optional so factors stored by older builds still load.
+    var seen: [String: Int]? = nil
+    var skipped: [String: [String: Int]]? = nil
 
     static let neutral = AOLearnedFactors(factors: [:], episodes: [:], learnedAt: .distantPast)
 
     func factor(for signal: AOSignal) -> Double { factors[signal.id] ?? 1.0 }
+    func seenCount(for signal: AOSignal) -> Int? { seen?[signal.id] }
+    func skippedCount(for signal: AOSignal, _ reason: AOEpisodeSkip) -> Int { skipped?[signal.id]?[reason.rawValue] ?? 0 }
     var signals: [AOSignal] { Set(factors.keys).union(episodes.keys).map { AOSignal(id: $0) }.sorted() }
+}
+
+extension AOLearnedFactors {
+    /// "100% · 3 of 19 episodes usable", "112% · 6 episodes", "Not enough data (1 of 19 episodes usable)".
+    func episodeSummary(for signal: AOSignal) -> String {
+        let n = episodes[signal.id] ?? 0
+        let total = seenCount(for: signal) ?? n
+        let count = total > n ? "\(n) of \(total) episodes usable" : "\(n) episode\(n == 1 ? "" : "s")"
+        guard let f = factors[signal.id] else { return "Not enough data (\(count))" }
+        return "\(Int((f * 100).rounded()))% · \(count)"
+    }
+
+    /// Why the rest were left out, biggest reason first, or nil when every episode counted:
+    /// "Left out: 15 near a meal or bolus, 2 alongside another signal".
+    func skipSummary(for signal: AOSignal) -> String? {
+        let parts = AOEpisodeSkip.allCases
+            .map { ($0, skippedCount(for: signal, $0)) }
+            .filter { $0.1 > 0 }
+            .sorted { $0.1 > $1.1 }
+            .map { "\($0.1) \($0.0.phrase)" }
+        return parts.isEmpty ? nil : "Left out: " + parts.joined(separator: ", ")
+    }
+}
+
+/// Why an episode of a signal couldn't be learned from (none of its hours were usable).
+enum AOEpisodeSkip: String, Codable, CaseIterable {
+    /// Every hour was within 5 h of a meal, or 3 h of a manual bolus.
+    case nearMealOrBolus
+    /// Another signal (e.g. moving around) was active too, so the effect can't be told apart.
+    case overlap
+    /// Not enough ordinary hours at that time of day to compare with.
+    case noBaseline
+
+    var phrase: String {
+        switch self {
+        case .nearMealOrBolus: return "near a meal or bolus"
+        case .overlap: return "alongside another signal"
+        case .noBaseline: return "with nothing to compare"
+        }
+    }
 }
 
 /// Estimates how much more or less insulin you needed while each signal was active,
@@ -146,7 +193,7 @@ struct AOPatternLearner {
     func learn(buckets: [AOHourBucket], isfMgdlPerUnit: Double, learnedAt: Date) -> AOLearnedFactors {
         guard isfMgdlPerUnit > 0 else { return .neutral }
         let usable = buckets.filter { !$0.nearMeal && !$0.manualBolusRecently }
-        let allSignals = Set(usable.flatMap { $0.signals.keys })
+        let allSignals = Set(buckets.flatMap { $0.signals.keys })
 
         var result = AOLearnedFactors(factors: [:], episodes: [:], learnedAt: learnedAt)
         for signal in allSignals.sorted() {
@@ -162,14 +209,30 @@ struct AOPatternLearner {
 
             var estimates: [Double] = []
             var episodeIDs = Set<Date>()
-            for b in usable {
+            // Why each hour of an episode was left out, to explain episodes that never count.
+            var skips: [Date: [AOEpisodeSkip: Int]] = [:]
+            for b in buckets {
                 guard let episode = b.signals[signal] else { continue }
+                if skips[episode] == nil { skips[episode] = [:] }
+                if b.nearMeal || b.manualBolusRecently {
+                    skips[episode, default: [:]][.nearMealOrBolus, default: 0] += 1
+                    continue
+                }
                 let others = b.behaviouralSignals.filter { $0 != signal }
-                guard others.isEmpty,
-                      let g = baseG[b.hour], g.count >= minBaselineHours,
-                      let i = baseI[b.hour], i.count >= minBaselineHours else { continue }
+                guard others.isEmpty else {
+                    skips[episode, default: [:]][.overlap, default: 0] += 1
+                    continue
+                }
+                guard let g = baseG[b.hour], g.count >= minBaselineHours,
+                      let i = baseI[b.hour], i.count >= minBaselineHours else {
+                    skips[episode, default: [:]][.noBaseline, default: 0] += 1
+                    continue
+                }
                 let baselineInsulin = i.reduce(0, +) / Double(i.count)
-                guard baselineInsulin >= minBaselineInsulinPerHour else { continue }
+                guard baselineInsulin >= minBaselineInsulinPerHour else {
+                    skips[episode, default: [:]][.noBaseline, default: 0] += 1
+                    continue
+                }
                 let baselineGlucose = g.reduce(0, +) / Double(g.count)
                 let glucoseTerm = (b.meanGlucose - baselineGlucose) / isfMgdlPerUnit / 3.0 / baselineInsulin
                 estimates.append(b.insulin / baselineInsulin + glucoseTerm)
@@ -177,6 +240,15 @@ struct AOPatternLearner {
             }
             let n = episodeIDs.count
             result.episodes[signal.id] = n
+            result.seen = (result.seen ?? [:]).merging([signal.id: skips.count]) { $1 }
+            var reasons: [String: Int] = [:]
+            for (episode, counts) in skips where !episodeIDs.contains(episode) {
+                // An episode that never counted, filed under its most common reason.
+                if let top = counts.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key.rawValue > $1.key.rawValue) }) {
+                    reasons[top.key.rawValue, default: 0] += 1
+                }
+            }
+            if !reasons.isEmpty { result.skipped = (result.skipped ?? [:]).merging([signal.id: reasons]) { $1 } }
             let prior = Self.priors[signal] ?? 1.0
             guard n >= minEpisodes, let median = estimates.median else {
                 if prior != 1.0 { result.factors[signal.id] = prior }
@@ -191,6 +263,17 @@ struct AOPatternLearner {
             result.episodes[signal.id] = result.episodes[signal.id] ?? 0
         }
         return result
+    }
+
+    /// For signals judged by what happened afterwards (one estimate per episode, see
+    /// `AOStuckHighDetector`): the same rules as `learn` — nothing below `minEpisodes`, the median,
+    /// shrunk toward 1.0 (no prior: these start neutral) and clamped to `learnedRange`.
+    func learnFromOutcomes(_ estimates: [Double]) -> Double? {
+        let n = estimates.count
+        guard n >= minEpisodes, let median = estimates.median else { return nil }
+        let weight = Double(n) / (Double(n) + shrinkagePrior)
+        let shrunk = 1.0 + (median - 1.0) * weight
+        return min(max(shrunk, learnedRange.lowerBound), learnedRange.upperBound)
     }
 
     /// Units of a dose delivered inside `range`, spreading temp basals evenly over their duration.

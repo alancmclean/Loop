@@ -531,6 +531,132 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(result.factor(for: .illness), 1.0)
     }
 
+    // MARK: Episode breakdown
+
+    private func bucket(_ start: Date, signals: [AOSignal: Date] = [:], nearMeal: Bool = false, bolus: Bool = false) -> AOHourBucket {
+        AOHourBucket(start: start, hour: utc.component(.hour, from: start), meanGlucose: 130, firstGlucose: 130, lastGlucose: 130,
+                     lowFraction: 0, inRangeFraction: 1, insulin: 1, signals: signals, nearMeal: nearMeal, manualBolusRecently: bolus)
+    }
+
+    func testEpisodeBreakdownExplainsLeftOutMornings() {
+        var buckets: [AOHourBucket] = []
+        // Ordinary 7 am hours to compare with.
+        for day in 0..<5 { buckets.append(bucket(h(Double(day * 24 + 7)))) }
+        // Ten "just woke" mornings: 3 clean, 5 at breakfast, 1 with a bolus, 1 while walking around.
+        for day in 10..<20 {
+            let start = h(Double(day * 24 + 7))
+            let wake = m(-30, from: start)
+            switch day {
+            case 10..<13: buckets.append(bucket(start, signals: [.justWoke: wake]))
+            case 13..<18: buckets.append(bucket(start, signals: [.justWoke: wake], nearMeal: true))
+            case 18: buckets.append(bucket(start, signals: [.justWoke: wake], bolus: true))
+            default: buckets.append(bucket(start, signals: [.justWoke: wake, .recentMovement: start]))
+            }
+        }
+        var learner = AOPatternLearner(); learner.minEpisodes = 3; learner.shrinkagePrior = 2
+        let result = learner.learn(buckets: buckets, isfMgdlPerUnit: 50, learnedAt: t0)
+        XCTAssertEqual(result.episodes[AOSignal.justWoke.id], 3)
+        XCTAssertEqual(result.seenCount(for: .justWoke), 10)
+        XCTAssertEqual(result.skippedCount(for: .justWoke, .nearMealOrBolus), 6)
+        XCTAssertEqual(result.skippedCount(for: .justWoke, .overlap), 1)
+        XCTAssertEqual(result.episodeSummary(for: .justWoke), "100% · 3 of 10 episodes usable")
+        XCTAssertEqual(result.skipSummary(for: .justWoke), "Left out: 6 near a meal or bolus, 1 alongside another signal")
+        // Unchanged estimate: the same insulin and glucose as ordinary mornings.
+        XCTAssertEqual(result.factor(for: .justWoke), 1.0, accuracy: 1e-9)
+    }
+
+    func testEpisodeSummaryWithoutBreakdown() {
+        // Factors stored by an older build have no breakdown.
+        let old = AOLearnedFactors(factors: ["lateNight": 1.12], episodes: ["lateNight": 6, "justWoke": 1], learnedAt: t0)
+        XCTAssertEqual(old.episodeSummary(for: .lateNight), "112% · 6 episodes")
+        XCTAssertEqual(old.episodeSummary(for: .justWoke), "Not enough data (1 episode)")
+        XCTAssertNil(old.skipSummary(for: .justWoke))
+    }
+
+    func testOlderStoredFactorsStillDecode() throws {
+        let json = #"{"factors":{"lateNight":1.1},"episodes":{"lateNight":5},"learnedAt":0}"#
+        let f = try JSONDecoder().decode(AOLearnedFactors.self, from: Data(json.utf8))
+        XCTAssertEqual(f.factor(for: .lateNight), 1.1)
+        XCTAssertNil(f.seen)
+    }
+
+    // MARK: Stuck high
+
+    /// Readings every 5 minutes from `start` for `minutes`, from a function of minutes elapsed.
+    private func series(from start: Date, minutes: Double, _ value: (Double) -> Double) -> [AOGlucosePoint] {
+        stride(from: 0.0, through: minutes, by: 5).map { AOGlucosePoint(date: m($0, from: start), mgdl: value($0)) }
+    }
+
+    func testStuckHighNeedsTwoHoursInsulinOnBoardAndNoFall() {
+        let d = AOStuckHighDetector()
+        let now = h(10)
+        let bolus = [AOInsulinDose(start: m(-60, from: now), end: m(-60, from: now), units: 5, isBolus: true, isManual: true)]
+        let flat = series(from: m(-150, from: now), minutes: 150) { _ in 210 }
+        XCTAssertEqual(d.activeStretch(now: now, glucose: flat, doses: bolus, requiredIOB: 2), m(-150, from: now))
+        // Only 90 minutes high.
+        let short = series(from: m(-150, from: now), minutes: 150) { $0 < 60 ? 150 : 210 }
+        XCTAssertNil(d.activeStretch(now: now, glucose: short, doses: bolus, requiredIOB: 2))
+        // Coming down: 15 lower than 30 minutes ago.
+        let falling = series(from: m(-150, from: now), minutes: 150) { $0 < 120 ? 230 : 230 - ($0 - 120) / 2 }
+        XCTAssertNil(d.activeStretch(now: now, glucose: falling, doses: bolus, requiredIOB: 2))
+        // Less insulin on board than usual.
+        let small = [AOInsulinDose(start: m(-60, from: now), end: m(-60, from: now), units: 1, isBolus: true, isManual: true)]
+        XCTAssertNil(d.activeStretch(now: now, glucose: flat, doses: small, requiredIOB: 2))
+        // Usual insulin on board for the hour sets the bar.
+        XCTAssertEqual(d.requiredIOB(typical: nil), 2)
+        XCTAssertEqual(d.requiredIOB(typical: 3.5), 3.5)
+    }
+
+    func testStuckHighJudgedByWhatHappenedNext() {
+        let d = AOStuckHighDetector()
+        let doses = stride(from: 0.0, to: 24 * 3, by: 1).map {
+            AOInsulinDose(start: h($0), end: h($0), units: 3, isBolus: true)   // plenty on board all the time
+        }
+        // Day 1: high from 8:00 and still high 3 h after it came on, no low.
+        var g = series(from: h(6), minutes: 12 * 60) { $0 < 120 ? 120 : 220 }
+        // Day 2: high from 8:00, then a low 4 h after it came on (the correction landed).
+        g += series(from: h(30), minutes: 12 * 60) { $0 < 120 ? 120 : ($0 < 480 ? 220 : 62) }
+        // Day 3: high from 8:00 but a meal at 9:00.
+        g += series(from: h(54), minutes: 12 * 60) { $0 < 120 ? 120 : 220 }
+        let episodes = d.episodes(glucose: g, doses: doses) { _ in 2 }
+        XCTAssertEqual(episodes.map(\.onset), [h(10), h(34), h(58)])
+        XCTAssertEqual(episodes.map(\.stretchStart), [h(8), h(32), h(56)])
+        XCTAssertEqual(d.outcome(of: episodes[0], glucose: g, meals: [h(57)]), .estimate(1.15))
+        XCTAssertEqual(d.outcome(of: episodes[1], glucose: g, meals: [h(57)]), .estimate(0.85))
+        XCTAssertEqual(d.outcome(of: episodes[2], glucose: g, meals: [h(57)]), .nearMeal)
+        // Came down in range without a low: about right.
+        let fine = series(from: h(80), minutes: 12 * 60) { $0 < 120 ? 120 : ($0 < 270 ? 220 : 130) }
+        let e = d.episodes(glucose: fine, doses: doses) { _ in 0 }
+        XCTAssertEqual(e.count, 1)
+        XCTAssertEqual(d.outcome(of: e[0], glucose: fine, meals: []), .estimate(1.0))
+        // Too recent to judge.
+        let recent = series(from: h(80), minutes: 4 * 60) { $0 < 60 ? 120 : 220 }
+        let r = d.episodes(glucose: recent, doses: doses) { _ in 0 }
+        XCTAssertEqual(d.outcome(of: r[0], glucose: recent, meals: []), .tooSoon)
+    }
+
+    func testStuckHighStartsNeutralAndStaysBounded() {
+        var learner = AOPatternLearner(); learner.minEpisodes = 3; learner.shrinkagePrior = 2
+        // Nothing until enough episodes.
+        XCTAssertNil(learner.learnFromOutcomes([1.15, 1.15]))
+        // Mostly still high: a small increase, shrunk toward 100%.
+        XCTAssertEqual(try XCTUnwrap(learner.learnFromOutcomes([1.15, 1.15, 1.15])), 1.09, accuracy: 1e-9)
+        // However many episodes, never past the still-high estimate.
+        XCTAssertLessThanOrEqual(try XCTUnwrap(learner.learnFromOutcomes(Array(repeating: 1.15, count: 200))), 1.15)
+        // Mostly followed by lows: less insulin while stuck high.
+        XCTAssertLessThan(try XCTUnwrap(learner.learnFromOutcomes([0.85, 0.85, 1.15, 1.0, 0.85])), 1.0)
+        // The learned increase still goes through every guard.
+        let engine = AODecisionEngine(config: enabledConfig)
+        let f: [AOSignal: Double] = [.stuckHigh: 1.09]
+        XCTAssertEqual(engine.decide(input([.stuckHigh], f, glucose: glucose(220, at: t0))), .apply(scale: 1.09, reasons: ["Stuck high (2 h+ above 180 with insulin on board): 109%"]))
+        if case .apply(let scale, _) = engine.decide(input([.stuckHigh], f, glucose: glucose(220, at: t0), site: true)) {
+            XCTAssertLessThanOrEqual(scale, 1.0)
+        }
+        if case .apply(let scale, _) = engine.decide(input([.stuckHigh], f, glucose: glucose(220, at: t0, trendPer5Min: -12))) {
+            XCTAssertLessThanOrEqual(scale, 1.0)
+        }
+    }
+
     func testInsulinActivityModel() {
         XCTAssertEqual(AOInsulinModel.onBoardFraction(after: 0), 1.0)
         XCTAssertEqual(AOInsulinModel.onBoardFraction(after: 400 * 60), 0.0)
