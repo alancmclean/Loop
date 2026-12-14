@@ -764,6 +764,38 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(AODecisionEngine(config: c).decide(i), .apply(scale: 1.05, reasons: ["Claude: x: 115%"]))
     }
 
+    func testClaudeKeepsTheReductionsThatProtectAgainstLows() {
+        // Signals with a reduce-only starting point stay on top of Claude, but only while they reduce.
+        let learned = factors([.exerciseEarly: 0.8, .exerciseLate: 0.9, .recentMovement: 1.05,
+                               .justWoke: 1.1, .stuckHigh: 1.15, .lateNight: 0.9])
+        let active: Set<AOSignal> = [.exerciseEarly, .exerciseLate, .recentMovement, .alcohol, .justWoke, .stuckHigh, .lateNight]
+        XCTAssertEqual(AOClaude.keptSignals(active, factors: learned), [.exerciseEarly, .exerciseLate])
+        // Alcohol with nothing learned yet falls back to 100% (the prior is filled in when learning), so it isn't kept.
+        XCTAssertEqual(AOClaude.keptSignals([.alcohol], factors: factors([.alcohol: 0.9])), [.alcohol])
+        XCTAssertEqual(AOClaude.keptSignals([.alcohol], factors: factors([:])), [])
+        XCTAssertEqual(AOClaude.keptSignals([], factors: learned), [])
+
+        // Extras: pre-ride and stacking-guard reductions stay; time of day and quiet day are Claude's.
+        let extras: [(reason: String, factor: Double)] = [
+            (reason: "Time of day", factor: 1.1), (reason: "Quiet day", factor: 1.05),
+            (reason: "Workout soon", factor: 0.75), (reason: "High insulin on board", factor: 0.9),
+            (reason: "Ride home likely", factor: 1.0),
+        ]
+        let kept = AOClaude.keptExtras(extras)
+        XCTAssertEqual(kept.map { $0.reason }, ["Workout soon", "High insulin on board"])
+        XCTAssertEqual(kept.map { $0.factor }, [0.75, 0.9])
+
+        // Together: Claude says 110%, after a ride (80%) → 88%, not 110%.
+        var i = input(AOClaude.keptSignals(active, factors: learned), [.exerciseEarly: 0.8, .exerciseLate: 1.0],
+                      glucose: glucose(150, at: t0))
+        i.extraFactors = [(reason: "Claude: x", factor: 1.1)]
+        if case .apply(let s, _) = AODecisionEngine(config: enabledConfig).decide(i) {
+            XCTAssertEqual(s, 0.88, accuracy: 0.001)
+        } else {
+            XCTFail("Expected an adjustment")
+        }
+    }
+
     func testInsulinActivityModel() {
         XCTAssertEqual(AOInsulinModel.onBoardFraction(after: 0), 1.0)
         XCTAssertEqual(AOInsulinModel.onBoardFraction(after: 400 * 60), 0.0)

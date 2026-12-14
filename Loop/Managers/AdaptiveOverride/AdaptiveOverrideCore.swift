@@ -1121,8 +1121,8 @@ enum AOClaude {
     suspected, and moves at most 5% per update. You never choose a dose.
 
     About him: Dexcom CGM; no Apple Watch; bikes to the office on some weekdays (rides lower his \
-    needs for hours; a separate ride reduction is applied on top when listed — don't double-count \
-    it); his logged carb counts are unreliable; his insulin resistance varies with infusion site, \
+    needs for hours; reductions for before and after rides, moving around and high insulin on \
+    board are applied separately on top when listed — don't double-count them); his logged carb counts are unreliable; his insulin resistance varies with infusion site, \
     stress and other things. Earlier analysis of his data: about 40% of highs were followed by a \
     low within 5 hours, and corrections given above 180 mg/dL were followed by a low within 4 hours \
     about half the time, usually because insulin already on board landed late. His priority is \
@@ -1261,5 +1261,20 @@ enum AOClaude {
         let lo = min(max(c.minScale, AOConfig.absoluteMinScale), 1.0)
         let hi = max(min(c.maxScale, AOConfig.absoluteMaxScale), 1.0)
         return lo...hi
+    }
+
+    /// Reductions that keep applying on top of Claude's percentage, because they protect against
+    /// lows: before a ride, high insulin on board (stacking guard). Only when they reduce insulin.
+    static let keptExtraReasons: Set<String> = ["Workout soon", "Ride home likely", "High insulin on board"]
+
+    static func keptExtras(_ extras: [(reason: String, factor: Double)]) -> [(reason: String, factor: Double)] {
+        extras.filter { keptExtraReasons.contains($0.reason) && $0.factor < 1.0 }
+    }
+
+    /// Detected signals that keep applying on top of Claude's percentage: the ones with a
+    /// reduce-only starting point (after exercise, moving around, alcohol), and only while what
+    /// was learned for them still reduces insulin. Everything else is left to Claude.
+    static func keptSignals(_ active: Set<AOSignal>, factors: AOLearnedFactors) -> Set<AOSignal> {
+        active.filter { AOPatternLearner.priors[$0] != nil && factors.factor(for: $0) < 1.0 }
     }
 }
