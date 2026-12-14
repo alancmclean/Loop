@@ -747,8 +747,11 @@ final class AdaptiveOverrideManager {
 
         let hour = rules.calendar.component(.hour, from: now)
         let settings = loopManager.settings
-        let target = settings.glucoseTargetRangeSchedule?.quantityRange(at: now).map {
-            $0.lowerBound.doubleValue(for: .milligramsPerDeciliter)...$0.upperBound.doubleValue(for: .milligramsPerDeciliter)
+        var target: ClosedRange<Double>?
+        if let range = settings.glucoseTargetRangeSchedule?.quantityRange(at: now) {
+            let low = range.lowerBound.doubleValue(for: .milligramsPerDeciliter)
+            let high = range.upperBound.doubleValue(for: .milligramsPerDeciliter)
+            target = min(low, high)...max(low, high)
         }
         var lastNight: String?
         if let night = rules.lastNight(before: now, context: context) {
@@ -784,7 +787,7 @@ final class AdaptiveOverrideManager {
             return answer
         }
         let fresh = AOClaude.Answer(scale: parsed.scale, reason: parsed.reason, model: config.claudeModel, askedAt: now, glucoseDate: latest.date)
-        save(fresh, .claudeAnswer)
+        save(fresh as AOClaude.Answer?, .claudeAnswer)
         save(nil as String?, .claudeError)
         return fresh
     }
