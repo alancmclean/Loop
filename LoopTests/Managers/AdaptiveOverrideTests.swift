@@ -717,13 +717,14 @@ final class AdaptiveOverrideTests: XCTestCase {
                                   stepsLast2h: 800, lastNight: nil)
         s.calendar = utc
         let p = AOClaude.userPrompt(s)
-        XCTAssertTrue(p.contains("Now: 10:00"))
+        // t0 is 06:00 UTC, so h(10) is 16:00.
+        XCTAssertTrue(p.contains("Now: 16:00"), p)
         XCTAssertTrue(p.contains("Allowed limits: 0.80 to 1.20. Current: 1.00."))
         XCTAssertTrue(p.contains("3.2 U; usual at this hour: 2.1 U"))
-        XCTAssertTrue(p.contains("09:55 200"))
-        XCTAssertTrue(p.contains("Manual boluses, last 6 h: 08:00 2.50 U."))
+        XCTAssertTrue(p.contains("15:55 200"))
+        XCTAssertTrue(p.contains("Manual boluses, last 6 h: 14:00 2.50 U."))
         XCTAssertTrue(p.contains("Automatic boluses, last 6 h: 0.40 U total."))
-        XCTAssertTrue(p.contains("07:30 40 g"))
+        XCTAssertTrue(p.contains("13:30 40 g"))
         XCTAssertTrue(p.contains("Just woke up"))
         XCTAssertTrue(p.contains("Infusion site age: 50 h."))
         XCTAssertTrue(AOClaude.systemPrompt.contains("You never choose a dose"))
