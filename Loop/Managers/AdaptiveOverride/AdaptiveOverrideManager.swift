@@ -755,7 +755,7 @@ final class AdaptiveOverrideManager {
         }
         var lastNight: String?
         if let night = rules.lastNight(before: now, context: context) {
-            let f = DateFormatter(); f.dateFormat = "HH:mm"; f.calendar = rules.calendar; f.timeZone = rules.calendar.timeZone
+            let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm"; f.calendar = rules.calendar; f.timeZone = rules.calendar.timeZone
             lastNight = "in bed about \(f.string(from: night.bedtime)), up about \(f.string(from: night.wake))"
             if let usual = context.usualBedtime {
                 let late = (rules.bedtimeOffset(night.bedtime, wake: night.wake) - usual) / 60

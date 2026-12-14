@@ -1144,6 +1144,8 @@ enum AOClaude {
         let f = DateFormatter()
         f.calendar = s.calendar
         f.timeZone = s.calendar.timeZone
+        // Fixed 24-hour times whatever the phone's 12/24-hour setting (which otherwise overrides "HH").
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm"
         func n(_ x: Double, _ digits: Int = 1) -> String { String(format: "%.\(digits)f", x) }
         var lines: [String] = []
