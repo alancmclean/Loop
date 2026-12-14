@@ -253,6 +253,7 @@ final class HomeViewModel: ObservableObject {
 
     init() {
         start = -Self.defaultStart(for: span)
+        observeLifecycle()
     }
 
     /// Where the left edge sits when "now" is in view: now in the middle, or with the whole
@@ -312,6 +313,57 @@ final class HomeViewModel: ObservableObject {
     /// Back to now, keeping the zoom.
     func showNow() {
         setViewport(start: -Self.defaultStart(for: span), span: span)
+    }
+
+    // MARK: Coming back to now
+
+    /// How long the chart stays where you scrolled it, untouched, before it returns to now.
+    static let returnToNowAfter: TimeInterval = 2 * 60
+    /// When a finger last moved the chart; nil when it hasn't been moved since it last showed now.
+    private(set) var lastMoved: Date?
+    private var backgroundedAt: Date?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+
+    /// True when the chart sits anywhere other than its live position.
+    var isAwayFromNow: Bool { start != -Self.defaultStart(for: span) }
+
+    /// Called whenever a pan or pinch moves the chart.
+    func noteMoved(at date: Date = Date()) {
+        lastMoved = date
+    }
+
+    /// Scrolled into the past and left there, the chart would stay put for hours (it's anchored
+    /// relative to now), so opening the app later showed last night instead of now. It returns
+    /// to now once it's been left alone for a couple of minutes.
+    func returnToNowIfIdle(now: Date = Date()) {
+        guard isAwayFromNow else { lastMoved = nil; return }
+        guard let moved = lastMoved else { showNow(); return }
+        if now.timeIntervalSince(moved) >= Self.returnToNowAfter {
+            showNow()
+            lastMoved = nil
+        }
+    }
+
+    /// Returns to now when the app comes back after being away for more than a moment
+    /// (a quick switch to another app and back keeps your place).
+    private func observeLifecycle() {
+        let center = NotificationCenter.default
+        lifecycleObservers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.backgroundedAt = Date()
+        })
+        lifecycleObservers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            let away = self.backgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+            self.backgroundedAt = nil
+            if away >= 60 {
+                self.showNow()
+                self.lastMoved = nil
+            }
+        })
+    }
+
+    deinit {
+        lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
     func saveZoom() {
@@ -1122,7 +1174,10 @@ struct HomeGlucoseChartView: View {
     var body: some View {
         let window = model.chartWindow
         let now = Date()
-        let latest = model.glucose.filter { window.contains($0.date) }.max { $0.date < $1.date }
+        // The big dot marks your current reading, the same one shown in the big number. Only the
+        // newest reading gets it, and only when it's on screen: scrolled back into the past, the
+        // last point in view isn't "now" and marking it like that reads as a wrong current value.
+        let latest = model.glucose.max { $0.date < $1.date }.flatMap { window.contains($0.date) ? $0 : nil }
         let scrub = scrubDate.map { readout(at: $0, now: now) }
         let drawWindow = model.drawWindow
         let bins = (model.outcome?.bins ?? []).filter { drawWindow.contains($0.date) }
@@ -1328,6 +1383,11 @@ struct HomeGlucoseChartView: View {
                     }
                 }
             }
+            // Left scrolled away (or zoomed off-center) and untouched, the chart eases back to now.
+            .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { now in
+                guard !staticRender, !scrubbing, !zooming, model.isAwayFromNow else { return }
+                withAnimation(.easeInOut(duration: 0.35)) { model.returnToNowIfIdle(now: now) }
+            }
             .sensoryFeedback(.selection, trigger: scrub?.date)
             .sensoryFeedback(.impact(weight: .light), trigger: scrubbing) { _, started in started }
             .accessibilityElement(children: .ignore)
@@ -1371,6 +1431,7 @@ struct HomeGlucoseChartView: View {
         case .changed:
             let fraction = min(max((x - plot.minX) / plot.width, 0), 1)
             model.zoom(by: Double(scale), aroundFraction: Double(fraction))
+            model.noteMoved()
         case .ended:
             withAnimation(.easeOut(duration: 0.25)) { zooming = false }
             model.onScrubbingChange(false)
@@ -1388,6 +1449,7 @@ struct HomeGlucoseChartView: View {
             beginInteraction()
         case .changed:
             model.pan(byFraction: Double(dx / plot.width))
+            model.noteMoved()
         case .ended:
             endInteraction()
         }

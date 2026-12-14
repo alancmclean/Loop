@@ -426,6 +426,24 @@ final class HomeStatsTests: XCTestCase {
         XCTAssertEqual(model.start + model.span, HomeViewModel.maxFuture, accuracy: 1e-6)
     }
 
+    func testScrolledBackChartReturnsToNowWhenLeftAlone() {
+        let model = HomeViewModel()
+        let t0 = Date()
+        model.setViewport(start: -3 * hour, span: 6 * hour)
+        XCTAssertFalse(model.isAwayFromNow)
+        model.pan(byFraction: 2)          // back 12 h: last night
+        model.noteMoved(at: t0)
+        XCTAssertTrue(model.isNowHidden)
+        // Still being looked at: stays put.
+        model.returnToNowIfIdle(now: t0.addingTimeInterval(60))
+        XCTAssertTrue(model.isNowHidden)
+        // Left alone: back to now, keeping the zoom.
+        model.returnToNowIfIdle(now: t0.addingTimeInterval(HomeViewModel.returnToNowAfter))
+        XCTAssertFalse(model.isAwayFromNow)
+        XCTAssertEqual(model.start, -3 * hour, accuracy: 1e-6)
+        XCTAssertEqual(model.span, 6 * hour, accuracy: 1e-6)
+    }
+
     func testShowNowCentresOrShowsWholePrediction() {
         let model = HomeViewModel()
         model.setViewport(start: -20 * hour, span: 6 * hour)
