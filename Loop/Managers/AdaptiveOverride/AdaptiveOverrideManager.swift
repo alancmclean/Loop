@@ -25,6 +25,7 @@ import HealthKit
 import LoopKit
 import UserNotifications
 import CoreMotion
+import Security
 import os.log
 
 extension Notification.Name {
@@ -42,6 +43,8 @@ struct AOStatus: Equatable {
     var siteFailureSuspected = false
     /// e.g. "Ride home likely around 6:00 PM (78%)" or "Probably a quiet day (70%)".
     var dayForecast: String?
+    /// When Claude sets the percentage: its latest answer and reason, or why there's none.
+    var claude: String?
 }
 
 final class AdaptiveOverrideManager {
@@ -105,6 +108,7 @@ final class AdaptiveOverrideManager {
         case suggestions, report, lastWeeklyAt, siteAlerts, remindedHabits, effectivenessNotes, lastSuggestedScale
         case todProfile, workoutHabits, workoutPrepUntil, typicalIOB, daySummaries
         case reportSettings, lastReportBoundary, motionSessions, usualBedtime
+        case claudeAnswer, claudeError
         var full: String { "com.loopkit.Loop.AdaptiveOverride." + rawValue }
     }
 
@@ -542,9 +546,32 @@ final class AdaptiveOverrideManager {
             var dosingConfig = config
             if orefActive { dosingConfig.useAutosens = false }
 
+            // Claude: its percentage replaces the learned patterns; ride/workout reductions stay.
+            var decisionSignals = active
+            var claudeLine: String?
+            if config.enabled && config.useClaude {
+                let rideReasons: Set<String> = ["Workout soon", "Ride home likely"]
+                let rideExtras = extras.filter { rideReasons.contains($0.reason) }
+                var others = rideExtras.map { "\($0.reason) \(AODecisionEngine.percent($0.factor))" }
+                let bolusGuard = AOActivityGuard.shared.automaticBolusFactor(at: now)
+                if let why = bolusGuard.reason { others.append("automatic boluses \(AODecisionEngine.percent(bolusGuard.factor)) (\(why))") }
+                let answer = await claudeAnswer(now: now, glucose: glucose, doses: doses, context: context, detected: Set(activeAll.keys).union(active),
+                                                otherAdjustments: others, dayForecast: dayForecast, siteFailure: siteFailure,
+                                                currentScale: ownActive?.settings.insulinNeedsScaleFactor ?? 1.0, config: config)
+                decisionSignals = []
+                extras = rideExtras
+                dosingConfig.useAutosens = false
+                if let answer {
+                    extras.append((reason: "Claude: \(answer.reason)", factor: answer.scale))
+                    claudeLine = "Claude (\(AOClaude.models.first { $0.id == answer.model }?.name ?? answer.model)) at \(DateFormatter.localizedString(from: answer.askedAt, dateStyle: .none, timeStyle: .short)): \(AODecisionEngine.percent(answer.scale)) — \(answer.reason)"
+                } else {
+                    claudeLine = (load(.claudeError, as: String.self) ?? "No answer yet") + " Loop is easing back to your normal settings."
+                }
+            }
+
             let decision = AODecisionEngine(config: dosingConfig).decide(AODecisionInput(
                 now: now,
-                activeSignals: active,
+                activeSignals: decisionSignals,
                 factors: learnedFactors,
                 autosens: autosens.factor,
                 recentGlucose: glucose.filter { $0.date >= now.addingTimeInterval(-30 * 60) },
@@ -560,7 +587,7 @@ final class AdaptiveOverrideManager {
 
             let applied = await act(on: decision, mode: config.mode, ownActive: ownActive, now: now)
             if config.enabled {
-                recordTick(now: now, scale: applied ?? 1.0, signals: active)
+                recordTick(now: now, scale: applied ?? 1.0, signals: decisionSignals)
                 if siteFailure { await alertSiteFailure(now: now) }
                 if config.preBolusReminders { await remindPreBolusIfDue(now: now, glucose: glucose, doses: doses) }
             }
@@ -569,7 +596,8 @@ final class AdaptiveOverrideManager {
                               autosensHours: autosens.hours, appliedScale: applied,
                               lastDecision: (!orefActive ? "" : config.learnedPatternsInOpenAPS && config.useTimeOfDayProfile ? "OpenAPS mode — activity and time-of-day adjustments. " : "OpenAPS mode — activity adjustments only. ") + Self.describe(decision, mode: config.mode),
                               siteFailureSuspected: siteFailure,
-                              dayForecast: dayForecast)
+                              dayForecast: dayForecast,
+                              claude: claudeLine)
         } catch {
             log.error("Adaptive override update failed: %{public}@", String(describing: error))
         }
@@ -695,6 +723,101 @@ final class AdaptiveOverrideManager {
         content.title = title
         content.body = body
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    // MARK: - Claude
+
+    /// Claude's current answer: asked once per new CGM reading, reused until the next one,
+    /// nil when there's no key, Claude can't be reached, or the reply isn't usable.
+    private func claudeAnswer(now: Date, glucose: [AOGlucosePoint], doses: [AOInsulinDose], context: AOContext,
+                              detected: Set<AOSignal>, otherAdjustments: [String], dayForecast: String?,
+                              siteFailure: Bool, currentScale: Double, config: AOConfig) async -> AOClaude.Answer? {
+        var answer = AOClaude.usable(load(.claudeAnswer, as: AOClaude.Answer.self), now: now)
+        if answer?.model != config.claudeModel { answer = nil }
+        let newest = glucose.filter { $0.date <= now }.max { $0.date < $1.date }
+        guard AOClaude.needsCall(cached: answer, latestGlucose: newest?.date, model: config.claudeModel, now: now) else { return answer }
+        guard let key = AOClaudeKeychain.apiKey, !key.isEmpty else {
+            save("No Anthropic API key yet: add one in Adaptive Adjustments settings.", .claudeError)
+            return nil
+        }
+        guard let latest = newest, now.timeIntervalSince(latest.date) <= config.glucoseStaleAfter else {
+            save("No recent CGM reading, so Claude wasn't asked.", .claudeError)
+            return nil
+        }
+
+        let hour = rules.calendar.component(.hour, from: now)
+        let settings = loopManager.settings
+        var target: ClosedRange<Double>?
+        if let range = settings.glucoseTargetRangeSchedule?.quantityRange(at: now) {
+            let low = range.lowerBound.doubleValue(for: .milligramsPerDeciliter)
+            let high = range.upperBound.doubleValue(for: .milligramsPerDeciliter)
+            target = min(low, high)...max(low, high)
+        }
+        var lastNight: String?
+        if let night = rules.lastNight(before: now, context: context) {
+            let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm"; f.calendar = rules.calendar; f.timeZone = rules.calendar.timeZone
+            lastNight = "in bed about \(f.string(from: night.bedtime)), up about \(f.string(from: night.wake))"
+            if let usual = context.usualBedtime {
+                let late = (rules.bedtimeOffset(night.bedtime, wake: night.wake) - usual) / 60
+                if abs(late) >= 30 { lastNight! += late > 0 ? " (\(Int(late)) min later than usual)" : " (\(Int(-late)) min earlier than usual)" }
+            }
+        }
+        let carbs = (try? await historyCarbs(start: now.addingTimeInterval(-6 * 3600), end: now)) ?? []
+        let snapshot = AOClaude.Snapshot(
+            now: now, glucose: glucose, doses: doses, carbs: carbs,
+            insulinOnBoard: AOInsulinModel.onBoard(doses.filter { $0.start <= now }, at: now),
+            typicalInsulinOnBoard: typicalIOB[hour], isf: isf(at: now), basal: basal(at: now), target: target,
+            range: AOClaude.range(config), currentScale: currentScale,
+            activeSignals: detected.sorted().map(\.displayName), otherAdjustments: otherAdjustments,
+            dayForecast: dayForecast,
+            siteAgeHours: context.siteChanges.last(where: { $0.date <= now }).map { now.timeIntervalSince($0.date) / 3600 },
+            siteFailureSuspected: siteFailure,
+            stepsLast2h: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now),
+            lastNight: lastNight, calendar: rules.calendar)
+
+        let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot), key: key)
+        guard let text = reply.text else {
+            save("Claude didn't answer (\(reply.error ?? "unknown error")).", .claudeError)
+            log.error("Claude: %{public}@", reply.error ?? "no reply")
+            return answer
+        }
+        guard let parsed = AOClaude.parse(text, range: AOClaude.range(config)) else {
+            save("Claude's answer couldn't be used.", .claudeError)
+            log.error("Claude reply not usable: %{public}@", String(text.prefix(300)))
+            return answer
+        }
+        let fresh = AOClaude.Answer(scale: parsed.scale, reason: parsed.reason, model: config.claudeModel, askedAt: now, glucoseDate: latest.date)
+        save(fresh as AOClaude.Answer?, .claudeAnswer)
+        save(nil as String?, .claudeError)
+        return fresh
+    }
+
+    private func askClaude(model: String, prompt: String, key: String) async -> (text: String?, error: String?) {
+        guard let body = AOClaude.requestBody(model: model, user: prompt),
+              let url = URL(string: "https://api.anthropic.com/v1/messages") else { return (nil, "couldn't build the request") }
+        var request = URLRequest(url: url, timeoutInterval: 40)
+        request.httpMethod = "POST"
+        request.setValue(key, forHTTPHeaderField: "x-api-key")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = body
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let reply = AOClaude.replyText(data)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                return (nil, reply.error ?? "HTTP \(http.statusCode)")
+            }
+            return reply
+        } catch {
+            return (nil, error.localizedDescription)
+        }
+    }
+
+    /// Asks Claude right away (settings screen "Test" button); returns what the status shows.
+    func testClaude() async -> String {
+        save(nil as AOClaude.Answer?, .claudeAnswer)
+        await update()
+        return status.claude ?? (config.enabled ? "Claude is off." : "Adaptive adjustments are off.")
     }
 
     // MARK: - Learning (daily) and weekly analysis
@@ -1046,4 +1169,40 @@ final class AdaptiveOverrideManager {
             healthStore.execute(query)
         }
     }
+}
+
+// MARK: - Anthropic API key (Keychain)
+
+/// The Anthropic API key, kept in this phone's Keychain (never in settings files or the code).
+/// Readable after the first unlock, so Loop can ask Claude while the phone is locked.
+enum AOClaudeKeychain {
+    private static let service = "com.loopkit.Loop.AdaptiveOverride.Claude"
+    private static let account = "anthropic-api-key"
+
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    static var apiKey: String? {
+        get {
+            var q = query
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        set {
+            SecItemDelete(query as CFDictionary)
+            guard let value = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
+            var q = query
+            q[kSecValueData as String] = Data(value.utf8)
+            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(q as CFDictionary, nil)
+        }
+    }
+
+    static var hasKey: Bool { !(apiKey ?? "").isEmpty }
 }

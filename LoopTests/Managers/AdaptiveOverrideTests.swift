@@ -657,6 +657,113 @@ final class AdaptiveOverrideTests: XCTestCase {
         }
     }
 
+    // MARK: Claude
+
+    func testClaudeAnswerParsedAndClamped() throws {
+        let range = 0.8...1.2
+        let ok = try XCTUnwrap(AOClaude.parse(#"{"scale": 1.05, "reason": "Flat at 210 for 3 h with usual insulin on board."}"#, range: range))
+        XCTAssertEqual(ok.scale, 1.05, accuracy: 1e-9)
+        XCTAssertEqual(ok.reason, "Flat at 210 for 3 h with usual insulin on board.")
+        // Text around the JSON is ignored; a string number is accepted.
+        XCTAssertEqual(AOClaude.parse("Sure:\n{\"scale\": \"0.9\", \"reason\": \"Falling\"}\nDone", range: range)?.scale, 0.9)
+        // Outside your limits: clamped to them.
+        XCTAssertEqual(AOClaude.parse(#"{"scale": 1.6, "reason": "x"}"#, range: range)?.scale, 1.2)
+        XCTAssertEqual(AOClaude.parse(#"{"scale": 0.5, "reason": "x"}"#, range: range)?.scale, 0.8)
+        // Nonsense is rejected, not clamped.
+        XCTAssertNil(AOClaude.parse(#"{"scale": 110, "reason": "percent by mistake"}"#, range: range))
+        XCTAssertNil(AOClaude.parse(#"{"scale": 0, "reason": "x"}"#, range: range))
+        XCTAssertNil(AOClaude.parse(#"{"scale": true, "reason": "x"}"#, range: range))
+        XCTAssertNil(AOClaude.parse(#"{"reason": "no scale"}"#, range: range))
+        XCTAssertNil(AOClaude.parse("I'd suggest about 105%.", range: range))
+        // Long or missing reasons are tidied.
+        let long = try XCTUnwrap(AOClaude.parse(#"{"scale": 1.0, "reason": "\#(String(repeating: "a", count: 300))"}"#, range: range))
+        XCTAssertEqual(long.reason.count, AOClaude.reasonMaxLength)
+        XCTAssertEqual(AOClaude.parse(#"{"scale": 1.0}"#, range: range)?.reason, "No reason given")
+    }
+
+    func testClaudeAskedOncePerReading() {
+        let model = AOClaude.defaultModel
+        let answer = AOClaude.Answer(scale: 1.05, reason: "r", model: model, askedAt: h(1), glucoseDate: m(-1, from: h(1)))
+        // Same reading: reuse.
+        XCTAssertFalse(AOClaude.needsCall(cached: answer, latestGlucose: m(-1, from: h(1)), model: model, now: m(3, from: h(1))))
+        // New reading: ask.
+        XCTAssertTrue(AOClaude.needsCall(cached: answer, latestGlucose: m(4, from: h(1)), model: model, now: m(5, from: h(1))))
+        // Other model chosen: ask.
+        XCTAssertTrue(AOClaude.needsCall(cached: answer, latestGlucose: m(-1, from: h(1)), model: "claude-haiku-5-5", now: m(3, from: h(1))))
+        // Nothing cached: ask; no reading at all: don't.
+        XCTAssertTrue(AOClaude.needsCall(cached: nil, latestGlucose: h(1), model: model, now: h(1)))
+        XCTAssertFalse(AOClaude.needsCall(cached: nil, latestGlucose: nil, model: model, now: h(1)))
+        // An answer is only used for 11 minutes.
+        XCTAssertNotNil(AOClaude.usable(answer, now: m(10, from: h(1))))
+        XCTAssertNil(AOClaude.usable(answer, now: m(12, from: h(1))))
+    }
+
+    func testClaudeRangeIsYourLimitsNotTheStrongWidening() {
+        var c = AOConfig()
+        c.learningStrength = .strong      // widens the learned patterns' top to 130%
+        XCTAssertEqual(AOClaude.range(c), 0.8...1.2)
+        c.minScale = 0.2; c.maxScale = 2.0
+        XCTAssertEqual(AOClaude.range(c), AOConfig.absoluteMinScale...AOConfig.absoluteMaxScale)
+    }
+
+    func testClaudePromptCarriesTheRecentPicture() {
+        var s = AOClaude.Snapshot(now: h(10), glucose: (0..<36).map { AOGlucosePoint(date: m(Double(-5 * $0), from: h(10)), mgdl: 200) },
+                                  doses: [AOInsulinDose(start: h(8), end: h(8), units: 2.5, isBolus: true, isManual: true),
+                                          AOInsulinDose(start: h(9), end: h(9), units: 0.4, isBolus: true)],
+                                  carbs: [AOCarbEntry(date: h(7.5), grams: 40)],
+                                  insulinOnBoard: 3.2, typicalInsulinOnBoard: 2.1, isf: 45, basal: 0.85, target: 100...120,
+                                  range: 0.8...1.2, currentScale: 1.0, activeSignals: ["Just woke up (first 3 h)"],
+                                  otherAdjustments: [], dayForecast: nil, siteAgeHours: 50, siteFailureSuspected: false,
+                                  stepsLast2h: 800, lastNight: nil)
+        s.calendar = utc
+        let p = AOClaude.userPrompt(s)
+        // t0 is 06:00 UTC, so h(10) is 16:00.
+        XCTAssertTrue(p.contains("Now: 16:00"), p)
+        XCTAssertTrue(p.contains("Allowed limits: 0.80 to 1.20. Current: 1.00."))
+        XCTAssertTrue(p.contains("3.2 U; usual at this hour: 2.1 U"))
+        XCTAssertTrue(p.contains("15:55 200"))
+        XCTAssertTrue(p.contains("Manual boluses, last 6 h: 14:00 2.50 U."))
+        XCTAssertTrue(p.contains("Automatic boluses, last 6 h: 0.40 U total."))
+        XCTAssertTrue(p.contains("13:30 40 g"))
+        XCTAssertTrue(p.contains("Just woke up"))
+        XCTAssertTrue(p.contains("Infusion site age: 50 h."))
+        XCTAssertTrue(AOClaude.systemPrompt.contains("You never choose a dose"))
+    }
+
+    func testClaudeRequestAndReply() throws {
+        let body = try XCTUnwrap(AOClaude.requestBody(model: "claude-sonnet-5-5", user: "hi"))
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(json["model"] as? String, "claude-sonnet-5-5")
+        XCTAssertEqual((json["messages"] as? [[String: Any]])?.first?["content"] as? String, "hi")
+        let reply = Data(#"{"content":[{"type":"text","text":"{\"scale\":1.0,\"reason\":\"ok\"}"}]}"#.utf8)
+        XCTAssertEqual(AOClaude.replyText(reply).text, #"{"scale":1.0,"reason":"ok"}"#)
+        let error = Data(#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.utf8)
+        XCTAssertEqual(AOClaude.replyText(error).error, "invalid x-api-key")
+        XCTAssertNil(AOClaude.replyText(Data("<html>".utf8)).text)
+    }
+
+    func testClaudeFactorStillGoesThroughEveryGuard() {
+        let engine = AODecisionEngine(config: enabledConfig)
+        func decide(_ g: [AOGlucosePoint], site: Bool = false, own: Double? = nil, other: Bool = false) -> AODecision {
+            var i = input([], [:], glucose: g, own: own, other: other, site: site)
+            i.extraFactors = [(reason: "Claude: High and flat", factor: 1.15)]
+            return engine.decide(i)
+        }
+        XCTAssertEqual(decide(glucose(210, at: t0)), .apply(scale: 1.15, reasons: ["Claude: High and flat: 115%"]))
+        // Falling fast or low: no increase.
+        if case .apply(let s, _) = decide(glucose(150, at: t0, trendPer5Min: -12)) { XCTAssertLessThanOrEqual(s, 1.0) }
+        if case .apply(let s, _) = decide(glucose(80, at: t0)) { XCTAssertLessThanOrEqual(s, 1.0) }
+        // Site problem: no increase.
+        if case .apply(let s, _) = decide(glucose(210, at: t0), site: true) { XCTAssertLessThanOrEqual(s, 1.0) }
+        // Your own override: left alone.
+        XCTAssertEqual(decide(glucose(210, at: t0), other: true), .noChange(reason: "Another override is active"))
+        // 5% steps with the normal step size.
+        var c = enabledConfig; c.maxStepPerUpdate = 0.05
+        var i = input([], [:], glucose: glucose(210, at: t0), own: 1.0)
+        i.extraFactors = [(reason: "Claude: x", factor: 1.15)]
+        XCTAssertEqual(AODecisionEngine(config: c).decide(i), .apply(scale: 1.05, reasons: ["Claude: x: 115%"]))
+    }
+
     func testInsulinActivityModel() {
         XCTAssertEqual(AOInsulinModel.onBoardFraction(after: 0), 1.0)
         XCTAssertEqual(AOInsulinModel.onBoardFraction(after: 400 * 60), 0.0)

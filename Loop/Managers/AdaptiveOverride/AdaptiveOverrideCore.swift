@@ -590,6 +590,10 @@ struct AOConfig: Codable, Equatable {
     /// time in range +1.75 points vs plain OpenAPS (activity only: +1.02), below 70 −0.72 (−0.01).
     /// Other learned patterns stay off in OpenAPS mode (not simulated there).
     var learnedPatternsInOpenAPS = true
+    /// Claude sets the insulin-needs percentage every 5 minutes instead of the learned patterns
+    /// (see `AOClaude`). Needs an Anthropic API key in settings. Off by default.
+    var useClaude = false
+    var claudeModel = AOClaude.defaultModel
 
     var effectiveRange: ClosedRange<Double> {
         let lo = min(max(minScale, Self.absoluteMinScale), 1.0)
@@ -635,6 +639,8 @@ struct AOConfig: Codable, Equatable {
         postActivityWindow = try c.decodeIfPresent(TimeInterval.self, forKey: .postActivityWindow) ?? d.postActivityWindow
         learningStrength = try c.decodeIfPresent(LearningStrength.self, forKey: .learningStrength) ?? d.learningStrength
         learnedPatternsInOpenAPS = try c.decodeIfPresent(Bool.self, forKey: .learnedPatternsInOpenAPS) ?? d.learnedPatternsInOpenAPS
+        useClaude = try c.decodeIfPresent(Bool.self, forKey: .useClaude) ?? d.useClaude
+        claudeModel = try c.decodeIfPresent(String.self, forKey: .claudeModel) ?? d.claudeModel
     }
 }
 
@@ -1052,5 +1058,208 @@ final class AOActivityGuard {
             return (postFactor, "After exercise")
         }
         return (1, nil)
+    }
+}
+
+// MARK: - Claude estimate (pure parts: prompt, answer, caching)
+
+/// Every 5 minutes (once per new CGM reading) Claude is sent a summary of the last hours and
+/// answers with an insulin-needs percentage and a one-line reason. That percentage replaces the
+/// learned patterns (signal factors, time-of-day profile, quiet day, recent sensitivity) and then
+/// goes through the same decision engine as before: your limits, no increase when low or falling
+/// or with a suspected site problem, 5% steps, never over your own overrides. Ride/workout
+/// reductions and automatic-bolus damping still apply on their own. If Claude can't be reached,
+/// answers late or answers something unusable, there is no Claude factor and Loop drifts back
+/// to your normal settings. Claude never chooses a dose.
+enum AOClaude {
+    static let models: [(id: String, name: String)] = [
+        ("claude-sonnet-5-5", "Sonnet"), ("claude-haiku-5-5", "Haiku"), ("claude-opus-5-5", "Opus"),
+    ]
+    static let defaultModel = "claude-sonnet-5-5"
+    /// An answer is used for at most this long (normally replaced at the next reading).
+    static let answerLifetime: TimeInterval = 11 * 60
+    static let reasonMaxLength = 140
+
+    struct Answer: Codable, Equatable {
+        let scale: Double
+        let reason: String
+        let model: String
+        /// When it was asked, and the CGM reading it was asked about.
+        let askedAt: Date
+        let glucoseDate: Date
+    }
+
+    /// A summary of the last hours, in mg/dL and units.
+    struct Snapshot {
+        var now: Date
+        var glucose: [AOGlucosePoint]
+        var doses: [AOInsulinDose]
+        var carbs: [AOCarbEntry]
+        var insulinOnBoard: Double
+        var typicalInsulinOnBoard: Double?
+        var isf: Double?
+        var basal: Double?
+        var target: ClosedRange<Double>?
+        var range: ClosedRange<Double>
+        var currentScale: Double
+        var activeSignals: [String]
+        var otherAdjustments: [String]
+        var dayForecast: String?
+        var siteAgeHours: Double?
+        var siteFailureSuspected: Bool
+        var stepsLast2h: Double?
+        var lastNight: String?
+        var calendar: Calendar = .current
+    }
+
+    static let systemPrompt = """
+    You help an automated insulin delivery app (Loop) for one adult with type 1 diabetes. Every \
+    5 minutes you choose an insulin-needs percentage that scales Loop's basal, correction factor \
+    and carb ratio for the next while. 100% means his normal settings; 110% means about 10% more \
+    insulin; 90% about 10% less. Loop still decides every dose itself, with its own safety limits; \
+    the app also blocks any increase while glucose is low or falling or a site problem is \
+    suspected, and moves at most 5% per update. You never choose a dose.
+
+    About him: Dexcom CGM; no Apple Watch; bikes to the office on some weekdays (rides lower his \
+    needs for hours; a separate ride reduction is applied on top when listed — don't double-count \
+    it); his logged carb counts are unreliable; his insulin resistance varies with infusion site, \
+    stress and other things. Earlier analysis of his data: about 40% of highs were followed by a \
+    low within 5 hours, and corrections given above 180 mg/dL were followed by a low within 4 hours \
+    about half the time, usually because insulin already on board landed late. His priority is \
+    fewer highs without more lows.
+
+    How to decide: look at the glucose trend and how much insulin is already on board compared with \
+    usual. Prefer 100% when unsure. Go above 100% only for a clear, sustained resistance pattern \
+    (high and flat or rising for a long time despite at least usual insulin on board, no recent \
+    carbs explaining it) and never when a lot of insulin on board is likely still to act. Go below \
+    100% when lows are likely (falling toward range with insulin on board, after exercise, at night \
+    after a correction). Small steps; stay close to the current percentage unless the situation \
+    has clearly changed.
+
+    Answer with only a JSON object, no other text: {"scale": <number between the allowed limits, \
+    e.g. 1.05>, "reason": "<one short plain-English sentence for him, under 120 characters>"}
+    """
+
+    static func userPrompt(_ s: Snapshot) -> String {
+        let f = DateFormatter()
+        f.calendar = s.calendar
+        f.timeZone = s.calendar.timeZone
+        // Fixed 24-hour times whatever the phone's 12/24-hour setting (which otherwise overrides "HH").
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm"
+        func n(_ x: Double, _ digits: Int = 1) -> String { String(format: "%.\(digits)f", x) }
+        var lines: [String] = []
+        lines.append("Now: \(f.string(from: s.now)) (\(s.calendar.weekdaySymbols[s.calendar.component(.weekday, from: s.now) - 1])).")
+        lines.append("Allowed limits: \(n(s.range.lowerBound, 2)) to \(n(s.range.upperBound, 2)). Current: \(n(s.currentScale, 2)).")
+        if let t = s.target { lines.append("Target range: \(Int(t.lowerBound))–\(Int(t.upperBound)) mg/dL.") }
+        if let isf = s.isf { lines.append("Correction factor now: 1 U lowers about \(Int(isf)) mg/dL.") }
+        if let b = s.basal { lines.append("Scheduled basal now: \(n(b, 2)) U/h.") }
+        var iob = "Insulin on board (all insulin incl. basal, model estimate): \(n(s.insulinOnBoard)) U"
+        if let typical = s.typicalInsulinOnBoard { iob += "; usual at this hour: \(n(typical)) U" }
+        lines.append(iob + ".")
+
+        let g = s.glucose.filter { $0.date <= s.now }.sorted { $0.date < $1.date }
+        let recent = g.filter { $0.date > s.now.addingTimeInterval(-3 * 3600) }
+        if recent.isEmpty {
+            lines.append("No CGM readings in the last 3 hours.")
+        } else {
+            lines.append("CGM, last 3 h (time mg/dL): " + recent.map { "\(f.string(from: $0.date)) \(Int($0.mgdl.rounded()))" }.joined(separator: ", "))
+        }
+        var hourly: [String] = []
+        var hourStart = s.now.addingTimeInterval(-24 * 3600)
+        while hourStart < s.now.addingTimeInterval(-3 * 3600) {
+            let end = hourStart.addingTimeInterval(3600)
+            let v = g.filter { $0.date >= hourStart && $0.date < end }.map(\.mgdl)
+            if !v.isEmpty {
+                hourly.append("\(f.string(from: hourStart)) \(Int(v.min()!.rounded()))–\(Int(v.max()!.rounded()))")
+            }
+            hourStart = end
+        }
+        if !hourly.isEmpty { lines.append("CGM earlier, hourly low–high: " + hourly.joined(separator: ", ")) }
+
+        let boluses = s.doses.filter { $0.isBolus && $0.start > s.now.addingTimeInterval(-6 * 3600) && $0.start <= s.now }
+            .sorted { $0.start < $1.start }
+        let manual = boluses.filter(\.isManual).map { "\(f.string(from: $0.start)) \(n($0.units, 2)) U" }
+        let automatic = boluses.filter { !$0.isManual }.reduce(0.0) { $0 + $1.units }
+        lines.append("Manual boluses, last 6 h: " + (manual.isEmpty ? "none" : manual.joined(separator: ", ")) + ".")
+        lines.append("Automatic boluses, last 6 h: \(n(automatic, 2)) U total.")
+        let carbs = s.carbs.filter { $0.date > s.now.addingTimeInterval(-6 * 3600) && $0.date <= s.now }
+        lines.append("Logged carbs, last 6 h (often wrong or missing): "
+                     + (carbs.isEmpty ? "none" : carbs.map { "\(f.string(from: $0.date)) \(Int($0.grams.rounded())) g" }.joined(separator: ", ")) + ".")
+        if let steps = s.stepsLast2h { lines.append("Phone steps, last 2 h: \(Int(steps)).") }
+        if let night = s.lastNight { lines.append("Last night: \(night).") }
+        if let site = s.siteAgeHours { lines.append("Infusion site age: \(Int(site)) h.") }
+        if s.siteFailureSuspected { lines.append("A site problem is suspected (increases are blocked).") }
+        lines.append("Detected now: " + (s.activeSignals.isEmpty ? "nothing in particular" : s.activeSignals.joined(separator: "; ")) + ".")
+        if let forecast = s.dayForecast { lines.append("Day forecast: \(forecast).") }
+        if !s.otherAdjustments.isEmpty {
+            lines.append("Applied separately on top of your percentage: " + s.otherAdjustments.joined(separator: "; ") + ".")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The scale and reason from Claude's reply, or nil if it isn't usable. The scale is clamped
+    /// to `range`; anything that isn't a finite number between 0.3 and 3 is rejected outright.
+    static func parse(_ text: String, range: ClosedRange<Double>) -> (scale: Double, reason: String)? {
+        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
+              let data = String(text[open...close]).data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let scale: Double
+        if let number = object["scale"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            scale = number.doubleValue
+        } else if let string = object["scale"] as? String, let value = Double(string) {
+            scale = value
+        } else {
+            return nil
+        }
+        guard scale.isFinite, scale >= 0.3, scale <= 3 else { return nil }
+        var reason = (object["reason"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        reason = reason.replacingOccurrences(of: "\n", with: " ")
+        if reason.count > reasonMaxLength { reason = String(reason.prefix(reasonMaxLength - 1)) + "…" }
+        if reason.isEmpty { reason = "No reason given" }
+        let clamped = min(max(scale, range.lowerBound), range.upperBound)
+        return ((clamped * 100).rounded() / 100, reason)
+    }
+
+    /// Ask again only for a new CGM reading (or when the last answer is too old to use).
+    static func needsCall(cached: Answer?, latestGlucose: Date?, model: String, now: Date) -> Bool {
+        guard let latest = latestGlucose else { return false }
+        guard let cached, cached.model == model, now.timeIntervalSince(cached.askedAt) < answerLifetime else { return true }
+        return latest > cached.glucoseDate
+    }
+
+    /// The cached answer if it's still fresh enough to use.
+    static func usable(_ answer: Answer?, now: Date) -> Answer? {
+        guard let answer, now.timeIntervalSince(answer.askedAt) < answerLifetime, now >= answer.askedAt else { return nil }
+        return answer
+    }
+
+    /// Request body for the Messages API.
+    static func requestBody(model: String, user: String) -> Data? {
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": 300,
+            "system": [["type": "text", "text": systemPrompt, "cache_control": ["type": "ephemeral"]]],
+            "messages": [["role": "user", "content": user]],
+        ]
+        return try? JSONSerialization.data(withJSONObject: body)
+    }
+
+    /// The text of a Messages API reply, or the API's error message.
+    static func replyText(_ data: Data) -> (text: String?, error: String?) {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (nil, "Unreadable reply") }
+        if let error = object["error"] as? [String: Any] {
+            return (nil, (error["message"] as? String) ?? "API error")
+        }
+        let blocks = object["content"] as? [[String: Any]] ?? []
+        let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
+        return text.isEmpty ? (nil, "Empty reply") : (text, nil)
+    }
+
+    /// Claude's own range: your lowest/highest settings (not widened by learning strength).
+    static func range(_ c: AOConfig) -> ClosedRange<Double> {
+        let lo = min(max(c.minScale, AOConfig.absoluteMinScale), 1.0)
+        let hi = max(min(c.maxScale, AOConfig.absoluteMaxScale), 1.0)
+        return lo...hi
     }
 }

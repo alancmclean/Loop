@@ -22,6 +22,9 @@ final class AdaptiveOverrideViewModel: ObservableObject {
     @Published var isRelearning = false
     @Published var profile: AOTimeOfDayProfile
     @Published var workoutPrepUntil: Date?
+    @Published var hasClaudeKey = AOClaudeKeychain.hasKey
+    @Published var claudeTestResult: String?
+    @Published var isTestingClaude = false
 
     private var observer: NSObjectProtocol?
 
@@ -76,6 +79,26 @@ final class AdaptiveOverrideViewModel: ObservableObject {
 
     func log(_ kind: AOLogKind) { manager.addLog(kind) }
 
+    func saveClaudeKey(_ key: String) {
+        AOClaudeKeychain.apiKey = key
+        hasClaudeKey = AOClaudeKeychain.hasKey
+    }
+
+    func removeClaudeKey() {
+        AOClaudeKeychain.apiKey = nil
+        hasClaudeKey = false
+        update { $0.useClaude = false }
+    }
+
+    func testClaude() {
+        isTestingClaude = true
+        claudeTestResult = nil
+        Task {
+            let result = await manager.testClaude()
+            await MainActor.run { self.claudeTestResult = result; self.isTestingClaude = false; self.reload() }
+        }
+    }
+
     func logSite(location: String?) {
         manager.logSiteChange(location: location)
         knownLocations = manager.knownSiteLocations
@@ -101,12 +124,15 @@ struct AdaptiveOverrideView: View {
     }
     @State private var newLocation = ""
     @State private var confirmAutomatic = false
+    @State private var confirmClaude = false
+    @State private var claudeKeyDraft = ""
 
     private let commonLocations = ["Abdomen left", "Abdomen right", "Arm left", "Arm right", "Thigh left", "Thigh right", "Back left", "Back right"]
 
     var body: some View {
         List {
             statusSection
+            claudeSection
             workoutSection
             controlSection
             quickLogSection
@@ -163,6 +189,42 @@ struct AdaptiveOverrideView: View {
                     Text(viewModel.status.autosensHours >= 4 ? pct(viewModel.status.autosens) : "Not enough fasting data")
                         .foregroundColor(.secondary)
                 }
+            }
+        }
+    }
+
+    private var claudeSection: some View {
+        Section(header: Text("Claude"), footer: Text("Every 5 minutes, at each new CGM reading, Claude gets your last hours of glucose, insulin on board, boluses, logged carbs, steps, sleep and site age, and sets the insulin-needs percentage instead of the learned patterns. It stays within your lowest/highest limits, can't raise insulin while you're low or falling or a site problem is suspected, moves 5% at a time, and never chooses a dose: Loop still does. Ride reductions still apply. If Claude can't be reached or answers something unusable, Loop eases back to your normal settings. Uses your Anthropic API key (stored only in this phone's Keychain); each call is billed to it and sends that data to Anthropic.")) {
+            Toggle("Let Claude set the percentage", isOn: Binding(get: { viewModel.config.useClaude }, set: { on in
+                if on { confirmClaude = true } else { viewModel.update { $0.useClaude = false } }
+            }))
+            .disabled(!viewModel.hasClaudeKey)
+            .alert(isPresented: $confirmClaude) {
+                Alert(title: Text("Let Claude set insulin needs?"),
+                      message: Text("Claude will choose between \(pct(AOClaude.range(viewModel.config).lowerBound)) and \(pct(AOClaude.range(viewModel.config).upperBound)) every 5 minutes, behind all the usual safety checks. This is experimental: watch it closely for the first days.\(viewModel.config.mode == .suggest ? " Adaptive Adjustments is in Suggest mode, so you'll get notifications rather than automatic changes." : "")"),
+                      primaryButton: .destructive(Text("Turn on")) { viewModel.update { $0.useClaude = true } },
+                      secondaryButton: .cancel())
+            }
+            Picker("Model", selection: Binding(get: { viewModel.config.claudeModel }, set: { v in viewModel.update { $0.claudeModel = v } })) {
+                ForEach(AOClaude.models, id: \.id) { model in Text(model.name).tag(model.id) }
+            }
+            if viewModel.hasClaudeKey {
+                HStack {
+                    Label("API key saved", systemImage: "key.fill")
+                    Spacer()
+                    Button("Remove", role: .destructive) { viewModel.removeClaudeKey() }
+                }
+                Button(viewModel.isTestingClaude ? "Asking Claude…" : "Ask Claude now") { viewModel.testClaude() }
+                    .disabled(viewModel.isTestingClaude || !viewModel.config.enabled || !viewModel.config.useClaude)
+            } else {
+                SecureField("Anthropic API key (sk-ant-…)", text: $claudeKeyDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Save key") { viewModel.saveClaudeKey(claudeKeyDraft); claudeKeyDraft = "" }
+                    .disabled(claudeKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if viewModel.config.useClaude, let line = viewModel.claudeTestResult ?? viewModel.status.claude {
+                Text(line).font(.footnote).foregroundColor(.secondary)
             }
         }
     }
