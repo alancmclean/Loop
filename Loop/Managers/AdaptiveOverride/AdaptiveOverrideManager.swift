@@ -111,7 +111,7 @@ final class AdaptiveOverrideManager {
         case suggestions, report, lastWeeklyAt, siteAlerts, remindedHabits, effectivenessNotes, lastSuggestedScale
         case todProfile, workoutHabits, workoutPrepUntil, typicalIOB, daySummaries
         case reportSettings, lastReportBoundary, motionSessions, usualBedtime
-        case claudeAnswer, claudeError
+        case claudeAnswer, claudeError, deepReduction
         var full: String { "com.loopkit.Loop.AdaptiveOverride." + rawValue }
     }
 
@@ -581,7 +581,16 @@ final class AdaptiveOverrideManager {
             // against lows (before/after rides, moving around, alcohol, stacking guard) stay.
             var decisionSignals = active
             var claudeLine: String?
+            var bigIncreaseBlocked: String?
+            // Time spent under 50%, counted from the percentage in force until now.
+            var deepReduction = load(.deepReduction, as: AODeepReduction.self) ?? AODeepReduction()
+            deepReduction.record(scale: ownActive?.settings.insulinNeedsScaleFactor, at: now)
+            save(deepReduction as AODeepReduction?, .deepReduction)
+            let deepReductionMinutes = deepReduction.minutes(at: now)
             if config.enabled && config.useClaude {
+                bigIncreaseBlocked = AOClaude.bigIncreaseBlocked(
+                    latestGlucose: glucose.filter { $0.date <= now }.max { $0.date < $1.date }?.mgdl,
+                    iob: AOInsulinModel.onBoard(doses, at: now), typicalIOB: typicalIOB[rules.calendar.component(.hour, from: now)])
                 let rideExtras = AOClaude.keptExtras(extras)
                 let keptSignals = AOClaude.keptSignals(active, factors: learnedFactors)
                 var others: [String] = keptSignals.sorted().map { "\($0.displayName) \(AODecisionEngine.percent(learnedFactors.factor(for: $0)))" }
@@ -594,7 +603,8 @@ final class AdaptiveOverrideManager {
                 if !healthStale {
                     answer = await claudeAnswer(now: now, glucose: glucose, doses: doses, context: context, detected: Set(activeAll.keys).union(active),
                                                 otherAdjustments: others, dayForecast: dayForecast, siteFailure: siteFailure,
-                                                currentScale: ownActive?.settings.insulinNeedsScaleFactor ?? 1.0, config: config)
+                                                currentScale: ownActive?.settings.insulinNeedsScaleFactor ?? 1.0,
+                                                deepReductionMinutes: deepReductionMinutes, config: config)
                 }
                 decisionSignals = keptSignals
                 extras = rideExtras
@@ -632,7 +642,9 @@ final class AdaptiveOverrideManager {
                 currentOwnScale: ownActive?.settings.insulinNeedsScaleFactor,
                 otherOverrideActive: current != nil && ownActive == nil,
                 extraFactors: extras,
-                targetFloor: targetFloor))
+                targetFloor: targetFloor,
+                deepReductionMinutes: deepReductionMinutes,
+                bigIncreaseBlocked: bigIncreaseBlocked))
             desiredTargetFloor = targetFloor
             desiredLoweredTarget = targetFloor == nil ? loweredTarget : nil
 
@@ -640,6 +652,12 @@ final class AdaptiveOverrideManager {
                         String(describing: active.map(\.id).sorted()), String(describing: autosens), String(describing: decision))
 
             let applied = await act(on: decision, mode: config.mode, ownActive: ownActive, now: now)
+
+            // At or below 25% of normal insulin needs, also stop automatic boluses: the closest
+            // Loop gets to no automatic insulin. Manual boluses and the pump itself are untouched.
+            if config.enabled, config.mode == .automatic, let applied, AOClaude.pausesAutomaticInsulin(applied) {
+                AOActivityGuard.shared.set(factor: 0, reason: "Insulin at \(AODecisionEngine.percent(applied))", at: now)
+            }
             if config.enabled {
                 recordTick(now: now, scale: applied ?? 1.0, signals: decisionSignals)
                 if siteFailure { await alertSiteFailure(now: now) }
@@ -811,7 +829,7 @@ final class AdaptiveOverrideManager {
     /// nil when there's no key, Claude can't be reached, or the reply isn't usable.
     private func claudeAnswer(now: Date, glucose: [AOGlucosePoint], doses: [AOInsulinDose], context: AOContext,
                               detected: Set<AOSignal>, otherAdjustments: [String], dayForecast: String?,
-                              siteFailure: Bool, currentScale: Double, config: AOConfig) async -> AOClaude.Answer? {
+                              siteFailure: Bool, currentScale: Double, deepReductionMinutes: Double, config: AOConfig) async -> AOClaude.Answer? {
         var answer = AOClaude.usable(load(.claudeAnswer, as: AOClaude.Answer.self), now: now)
         if answer?.model != config.claudeModel { answer = nil }
         let newest = glucose.filter { $0.date <= now }.max { $0.date < $1.date }
@@ -851,11 +869,12 @@ final class AdaptiveOverrideManager {
             activeSignals: detected.sorted().map(\.displayName), otherAdjustments: otherAdjustments,
             dayForecast: dayForecast,
             siteAgeHours: context.siteChanges.last(where: { $0.date <= now }).map { now.timeIntervalSince($0.date) / 3600 },
-            siteFailureSuspected: siteFailure,
+            siteFailureSuspected: siteFailure, deepReductionMinutes: deepReductionMinutes,
             stepsLast2h: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now),
             lastNight: lastNight, calendar: rules.calendar)
 
-        let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot), key: key)
+        let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot),
+                                    instructions: config.claudeInstructions, key: key)
         guard let text = reply.text else {
             save("Claude didn't answer (\(reply.error ?? "unknown error")).", .claudeError)
             log.error("Claude: %{public}@", reply.error ?? "no reply")
@@ -872,8 +891,8 @@ final class AdaptiveOverrideManager {
         return fresh
     }
 
-    private func askClaude(model: String, prompt: String, key: String) async -> (text: String?, error: String?) {
-        guard let body = AOClaude.requestBody(model: model, user: prompt),
+    private func askClaude(model: String, prompt: String, instructions: String?, key: String) async -> (text: String?, error: String?) {
+        guard let body = AOClaude.requestBody(model: model, user: prompt, instructions: instructions),
               let url = URL(string: "https://api.anthropic.com/v1/messages") else { return (nil, "couldn't build the request") }
         var request = URLRequest(url: url, timeoutInterval: 40)
         request.httpMethod = "POST"

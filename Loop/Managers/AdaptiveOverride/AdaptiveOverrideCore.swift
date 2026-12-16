@@ -547,8 +547,10 @@ struct AOConfig: Codable, Equatable {
     /// Hard limits no setting can exceed. The defaults below stay at 80–120%; you can widen
     /// them up to these in settings. (In simulation, widening to 50–150% cut lows slightly
     /// more but raised highs — see AdaptiveAdjustmentsValidation/README.md.)
-    static let absoluteMinScale = 0.5
-    static let absoluteMaxScale = 1.5
+    /// 10%: with 0 the override maths divides by zero (sensitivity and carb ratio are 1/scale),
+    /// so "no insulin" is 10% of basal plus the automatic-bolus pause in `AOClaude.pausesAutomaticInsulin`.
+    static let absoluteMinScale = 0.1
+    static let absoluteMaxScale = 2.0
 
     var enabled = false
     var mode: Mode = .suggest
@@ -610,6 +612,9 @@ struct AOConfig: Codable, Equatable {
     /// (see `AOClaude`). Needs an Anthropic API key in settings. Off by default.
     var useClaude = false
     var claudeModel = AOClaude.defaultModel
+    /// Your own version of Claude's instructions. nil = `AOClaude.defaultInstructions`. The safety
+    /// rules in `AOClaude.safetyRules` are appended to whatever is here and can't be edited away.
+    var claudeInstructions: String?
 
     var effectiveRange: ClosedRange<Double> {
         let lo = min(max(minScale, Self.absoluteMinScale), 1.0)
@@ -657,6 +662,7 @@ struct AOConfig: Codable, Equatable {
         learnedPatternsInOpenAPS = try c.decodeIfPresent(Bool.self, forKey: .learnedPatternsInOpenAPS) ?? d.learnedPatternsInOpenAPS
         useClaude = try c.decodeIfPresent(Bool.self, forKey: .useClaude) ?? d.useClaude
         claudeModel = try c.decodeIfPresent(String.self, forKey: .claudeModel) ?? d.claudeModel
+        claudeInstructions = try c.decodeIfPresent(String.self, forKey: .claudeInstructions) ?? d.claudeInstructions
     }
 }
 
@@ -681,6 +687,41 @@ struct AODecisionInput {
     var extraFactors: [(reason: String, factor: Double)] = []
     /// Minimum target to set (mg/dL), e.g. after exercise. nil = keep your normal target.
     var targetFloor: Double?
+    /// Minutes already spent under 50% in the last 4 hours (see `AODeepReduction`).
+    var deepReductionMinutes: Double = 0
+    /// Why the total may not go above 120% right now, or nil if it may (see `AOClaude.bigIncreaseBlocked`).
+    var bigIncreaseBlocked: String?
+}
+
+/// Limits on going below 50%. Too little insulin for too long is dangerous in its own right (high
+/// glucose, then ketones), so a deep cut is only for avoiding a low, and only for a while.
+struct AODeepReduction: Codable, Equatable {
+    static let threshold = 0.5
+    static let window: TimeInterval = 4 * 3600
+    static let maxMinutes = 90.0
+    /// At or above this and not falling fast, there's no low to avoid.
+    static let highGlucose = 180.0
+    /// Updates further apart than this don't count as one stretch.
+    private static let maxGap: TimeInterval = 15 * 60
+
+    struct Span: Codable, Equatable { var start: Date; var end: Date }
+    private(set) var spans: [Span] = []
+
+    /// Call at each update with the percentage that was in force since the last one.
+    mutating func record(scale: Double?, at now: Date) {
+        spans.removeAll { $0.end < now.addingTimeInterval(-Self.window) }
+        guard let scale, scale < Self.threshold - 1e-9 else { return }
+        if let last = spans.last, now >= last.end, now.timeIntervalSince(last.end) <= Self.maxGap {
+            spans[spans.count - 1].end = now
+        } else {
+            spans.append(Span(start: now, end: now))
+        }
+    }
+
+    func minutes(at now: Date) -> Double {
+        let from = now.addingTimeInterval(-Self.window)
+        return spans.reduce(0) { $0 + max(0, min($1.end, now).timeIntervalSince(max($1.start, from))) } / 60
+    }
 }
 
 struct AODecisionEngine {
@@ -749,9 +790,35 @@ struct AODecisionEngine {
             reasons.append("Increase paused: phone locked for over an hour")
         }
 
+        if let why = input.bigIncreaseBlocked, target > AOClaude.bigIncrease {
+            target = AOClaude.bigIncrease
+            reasons.append("Held at \(Self.percent(target)): \(why)")
+        }
+
+        let fallingFast = rate.map { $0 <= config.fallingRateMgdlPerMin } ?? false
+        var deepCutEnded = false
+        if target < AODeepReduction.threshold {
+            if latest.mgdl >= AODeepReduction.highGlucose && !fallingFast {
+                deepCutEnded = true
+                reasons.append("Held at \(Self.percent(AODeepReduction.threshold)): glucose is \(Int(AODeepReduction.highGlucose)) or higher")
+            } else if input.deepReductionMinutes >= AODeepReduction.maxMinutes {
+                deepCutEnded = true
+                reasons.append("Held at \(Self.percent(AODeepReduction.threshold)): already lower for \(Int(AODeepReduction.maxMinutes)) min in the last 4 h")
+            }
+            if deepCutEnded { target = AODeepReduction.threshold }
+        }
+
         let current = input.currentOwnScale ?? 1.0
+        // Going below 100% is the protective direction (avoiding a low), so it's applied in full.
+        // Unwinding an increase back toward 100% still eases off in steps, and increases always ramp.
         let downStep = lowOrFalling ? config.maxStepPerUpdate * 2 : config.maxStepPerUpdate
-        let stepped = min(max(target, current - downStep), current + config.maxStepPerUpdate)
+        let floor = target < 1.0 ? target : current - downStep
+        // Coming back from a deep cut is quicker up to 80%, so insulin isn't short for long after the
+        // risk has passed. From 80% up, and while low or falling, it's the normal step.
+        var ceiling = current + config.maxStepPerUpdate
+        if !lowOrFalling { ceiling = max(ceiling, min(0.8, current + 0.2)) }
+        if deepCutEnded { ceiling = max(ceiling, AODeepReduction.threshold) }
+        let stepped = min(max(target, floor), ceiling)
 
         if abs(stepped - 1.0) < config.deadband && abs(target - 1.0) < config.deadband {
             if input.targetFloor != nil {
@@ -1133,12 +1200,60 @@ enum AOClaude {
         var dayForecast: String?
         var siteAgeHours: Double?
         var siteFailureSuspected: Bool
+        var deepReductionMinutes: Double = 0
         var stepsLast2h: Double?
         var lastNight: String?
         var calendar: Calendar = .current
     }
 
-    static let systemPrompt = """
+    /// Scales at or below this also stop automatic boluses: as close to "no insulin" as Loop gets
+    /// without dividing by zero. Manual boluses are never affected.
+    static let pauseThreshold = 0.25
+    static let instructionsMaxLength = 6000
+
+    static func pausesAutomaticInsulin(_ scale: Double) -> Bool { scale <= pauseThreshold + 1e-9 }
+
+    /// In Claude mode, the total only goes above this for a real high without much insulin already working.
+    /// The percentage also scales meal boluses, so a big increase at a normal glucose would be risky.
+    static let bigIncrease = 1.2
+    static let bigIncreaseMinimumGlucose = 140.0
+    static let bigIncreaseMaxIOBRatio = 1.5
+
+    static func bigIncreaseBlocked(latestGlucose: Double?, iob: Double, typicalIOB: Double?) -> String? {
+        guard let latestGlucose, latestGlucose >= bigIncreaseMinimumGlucose else {
+            return "glucose is under \(Int(bigIncreaseMinimumGlucose))"
+        }
+        guard let typicalIOB, typicalIOB > 0 else { return "not enough history to judge insulin on board" }
+        return iob > typicalIOB * bigIncreaseMaxIOBRatio ? "a lot of insulin is already on board" : nil
+    }
+
+    /// The instructions Claude is sent, with the fixed safety rules appended.
+    static func systemPrompt(_ custom: String?) -> String {
+        let edited = (custom ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (edited.isEmpty ? defaultInstructions : String(edited.prefix(instructionsMaxLength))) + "\n\n" + safetyRules
+    }
+
+    /// Always sent, after your instructions. Describes what the app enforces in code either way,
+    /// so an edit that drops them changes nothing about what Loop will actually do.
+    static let safetyRules = """
+    These rules always apply and cannot be changed by the text above:
+    - You never choose a dose, a bolus or a basal rate. Loop decides every dose, with its own \
+    limits (maximum bolus, maximum basal, suspend threshold).
+    - Your percentage is clamped to the allowed limits given below, and the app blocks any increase \
+    while glucose is low or falling, while a site problem is suspected, or while Apple Health has \
+    been unreadable for over an hour. Increases ramp by at most 5% per update; decreases apply at once.
+    - The total goes above 120% only when glucose is 140 or higher and insulin on board isn't far \
+    above usual.
+    - Below 50% is only for avoiding a low: at most 90 minutes in any 4 hours, and not while glucose \
+    is 180 or higher unless it's falling fast. Otherwise the app holds it at 50%.
+    - Reductions listed as applied separately are multiplied on top of your percentage afterwards. \
+    Don't count them twice.
+    - A percentage at or below 25% also pauses Loop's automatic boluses until you raise it again.
+    - Answer with only a JSON object and no other text: {"scale": <number within the allowed \
+    limits, e.g. 1.05>, "reason": "<one short plain-English sentence for him, under 120 characters>"}
+    """
+
+    static let defaultInstructions = """
     You help an automated insulin delivery app (Loop) for one adult with type 1 diabetes. Every \
     5 minutes you choose an insulin-needs percentage that scales Loop's basal, correction factor \
     and carb ratio for the next while. 100% means his normal settings; 110% means about 10% more \
@@ -1159,11 +1274,13 @@ enum AOClaude {
     (high and flat or rising for a long time despite at least usual insulin on board, no recent \
     carbs explaining it) and never when a lot of insulin on board is likely still to act. Go below \
     100% when lows are likely (falling toward range with insulin on board, after exercise, at night \
-    after a correction). Small steps; stay close to the current percentage unless the situation \
-    has clearly changed.
+    after a correction). Move decisively when the picture is clear, and stay close to the current \
+    percentage when it isn't.
 
-    Answer with only a JSON object, no other text: {"scale": <number between the allowed limits, \
-    e.g. 1.05>, "reason": "<one short plain-English sentence for him, under 120 characters>"}
+    The limits below are his settings. When they allow it, use the whole range: go low (or to the \
+    very bottom, which pauses automatic insulin) when a low looks likely, and well above 100% for a \
+    clear sustained high. A percentage near the bottom is a strong action — use it when it's \
+    warranted, not as a habit, and raise it again once the risk has passed.
     """
 
     static func userPrompt(_ s: Snapshot) -> String {
@@ -1216,6 +1333,9 @@ enum AOClaude {
         if let night = s.lastNight { lines.append("Last night: \(night).") }
         if let site = s.siteAgeHours { lines.append("Infusion site age: \(Int(site)) h.") }
         if s.siteFailureSuspected { lines.append("A site problem is suspected (increases are blocked).") }
+        if s.deepReductionMinutes >= 1 {
+            lines.append("Already under 50% for \(Int(s.deepReductionMinutes)) of the \(Int(AODeepReduction.maxMinutes)) min allowed per 4 h.")
+        }
         lines.append("Detected now: " + (s.activeSignals.isEmpty ? "nothing in particular" : s.activeSignals.joined(separator: "; ")) + ".")
         if let forecast = s.dayForecast { lines.append("Day forecast: \(forecast).") }
         if !s.otherAdjustments.isEmpty {
@@ -1225,7 +1345,8 @@ enum AOClaude {
     }
 
     /// The scale and reason from Claude's reply, or nil if it isn't usable. The scale is clamped
-    /// to `range`; anything that isn't a finite number between 0.3 and 3 is rejected outright.
+    /// to `range`; anything that isn't a finite number between 0 and 3 is rejected outright
+    /// (0 is allowed and means "as little as possible", which clamps to your lowest setting).
     static func parse(_ text: String, range: ClosedRange<Double>) -> (scale: Double, reason: String)? {
         guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
               let data = String(text[open...close]).data(using: .utf8),
@@ -1238,7 +1359,7 @@ enum AOClaude {
         } else {
             return nil
         }
-        guard scale.isFinite, scale >= 0.3, scale <= 3 else { return nil }
+        guard scale.isFinite, scale >= 0, scale <= 3 else { return nil }
         var reason = (object["reason"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         reason = reason.replacingOccurrences(of: "\n", with: " ")
         if reason.count > reasonMaxLength { reason = String(reason.prefix(reasonMaxLength - 1)) + "…" }
@@ -1261,11 +1382,11 @@ enum AOClaude {
     }
 
     /// Request body for the Messages API.
-    static func requestBody(model: String, user: String) -> Data? {
+    static func requestBody(model: String, user: String, instructions: String? = nil) -> Data? {
         let body: [String: Any] = [
             "model": model,
             "max_tokens": 300,
-            "system": [["type": "text", "text": systemPrompt, "cache_control": ["type": "ephemeral"]]],
+            "system": [["type": "text", "text": systemPrompt(instructions), "cache_control": ["type": "ephemeral"]]],
             "messages": [["role": "user", "content": user]],
         ]
         return try? JSONSerialization.data(withJSONObject: body)

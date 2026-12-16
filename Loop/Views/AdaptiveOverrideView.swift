@@ -194,7 +194,7 @@ struct AdaptiveOverrideView: View {
     }
 
     private var claudeSection: some View {
-        Section(header: Text("Claude"), footer: Text("Every 5 minutes, at each new CGM reading, Claude gets your last hours of glucose, insulin on board, boluses, logged carbs, steps, sleep and site age, and sets the insulin-needs percentage instead of the learned patterns. It stays within your lowest/highest limits, can't raise insulin while you're low or falling or a site problem is suspected, moves 5% at a time, and never chooses a dose: Loop still does. Reductions that protect against lows still apply on top: before and after rides, moving around, and high insulin on board. If Claude can't be reached or answers something unusable, Loop eases back to your normal settings. Uses your Anthropic API key (stored only in this phone's Keychain); each call is billed to it and sends that data to Anthropic.")) {
+        Section(header: Text("Claude"), footer: Text("Every 5 minutes, at each new CGM reading, Claude gets your last hours of glucose, insulin on board, boluses, logged carbs, steps, sleep and site age, and sets the insulin-needs percentage instead of the learned patterns. It stays within your lowest/highest limits, can't raise insulin while you're low or falling or a site problem is suspected, raises at most 5% at a time, and never chooses a dose: Loop still does. Reductions that protect against lows still apply on top: before and after rides, moving around, and high insulin on board. If Claude can't be reached or answers something unusable, Loop eases back to your normal settings. Uses your Anthropic API key (stored only in this phone's Keychain); each call is billed to it and sends that data to Anthropic.")) {
             Toggle("Let Claude set the percentage", isOn: Binding(get: { viewModel.config.useClaude }, set: { on in
                 if on { confirmClaude = true } else { viewModel.update { $0.useClaude = false } }
             }))
@@ -222,6 +222,13 @@ struct AdaptiveOverrideView: View {
                     .autocorrectionDisabled()
                 Button("Save key") { viewModel.saveClaudeKey(claudeKeyDraft); claudeKeyDraft = "" }
                     .disabled(claudeKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            NavigationLink(destination: ClaudeInstructionsView(viewModel: viewModel)) {
+                HStack {
+                    Text("Instructions")
+                    Spacer()
+                    Text(viewModel.config.claudeInstructions == nil ? "Default" : "Edited").foregroundColor(.secondary)
+                }
             }
             if viewModel.config.useClaude, let line = viewModel.claudeTestResult ?? viewModel.status.claude {
                 Text(line).font(.footnote).foregroundColor(.secondary)
@@ -404,8 +411,11 @@ struct AdaptiveOverrideView: View {
     private var safetySection: some View {
         Section(header: Text("Safety limits")) {
             Text("""
-            • Default range 80–120%; you can widen it up to \(pct(AOConfig.absoluteMinScale))–\(pct(AOConfig.absoluteMaxScale))
-            • Changes at most 5% every 5 minutes
+            • Default range 80–120%; you can widen it to \(pct(AOConfig.absoluteMinScale))–\(pct(AOConfig.absoluteMaxScale)), and at or below \(pct(AOClaude.pauseThreshold)) automatic boluses stop too
+            • Increases at most 5% every 5 minutes; cuts below 100% apply at once
+            • Below 50% for at most 90 minutes in 4 hours, and not at 180 mg/dL or higher unless falling fast
+            • With Claude, above 120% only at 140 mg/dL or higher without much extra insulin on board
+            • The percentage also scales the bolus calculator. If you eat while it's very low, cancel it on the main screen first
             • No increases below 90 mg/dL, when falling fast, or when a site problem is suspected
             • Never replaces an override you or a caregiver set
             • Stops when CGM data is stale; each override expires after an hour unless renewed
