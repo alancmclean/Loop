@@ -289,6 +289,31 @@ struct PumpManagerHUDViewContext: RawRepresentable {
     }
 }
 
+/// Steps counted so far on the day of `date`
+struct StepsTodayContext: RawRepresentable {
+    typealias RawValue = [String: Any]
+
+    let count: Int
+    let date: Date
+
+    init(count: Int, date: Date) {
+        self.count = count
+        self.date = date
+    }
+
+    init?(rawValue: RawValue) {
+        guard let count = rawValue["count"] as? Int, let date = rawValue["date"] as? Date else {
+            return nil
+        }
+        self.count = count
+        self.date = date
+    }
+
+    var rawValue: RawValue {
+        return ["count": count, "date": date]
+    }
+}
+
 struct StatusExtensionContext: RawRepresentable {
     typealias RawValue = [String: Any]
     private let version = 5
@@ -310,6 +335,8 @@ struct StatusExtensionContext: RawRepresentable {
     var cgmStatusHighlightContext: DeviceStatusHighlightContext?
     var cgmLifecycleProgressContext: DeviceLifecycleProgressContext?
     var carbsOnBoard: Double?
+    var activeInsulin: Double?
+    var activeInsulinDate: Date?
     
     init() { }
     
@@ -335,6 +362,8 @@ struct StatusExtensionContext: RawRepresentable {
         batteryPercentage = rawValue["batteryPercentage"] as? Double
         reservoirCapacity = rawValue["reservoirCapacity"] as? Double
         carbsOnBoard = rawValue["carbsOnBoard"] as? Double
+        activeInsulin = rawValue["activeInsulin"] as? Double
+        activeInsulinDate = rawValue["activeInsulinDate"] as? Date
 
         if let rawValue = rawValue["glucoseDisplay"] as? GlucoseDisplayableContext.RawValue {
             glucoseDisplay = GlucoseDisplayableContext(rawValue: rawValue)
@@ -383,6 +412,8 @@ struct StatusExtensionContext: RawRepresentable {
         raw["cgmStatusHighlightContext"] = cgmStatusHighlightContext?.rawValue
         raw["cgmLifecycleProgressContext"] = cgmLifecycleProgressContext?.rawValue
         raw["carbsOnBoard"] = carbsOnBoard
+        raw["activeInsulin"] = activeInsulin
+        raw["activeInsulinDate"] = activeInsulinDate
         
         return raw
     }

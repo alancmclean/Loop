@@ -71,6 +71,19 @@ class StatusWidgetTimelineProvider: TimelineProvider {
                 datesToRefreshWidget.append(staleBgRefreshTime)
             }
 
+            // Date active insulin staleness changes
+            if newEntry.freshActiveInsulin != nil, let activeInsulinDate = newEntry.activeInsulinDate {
+                datesToRefreshWidget.append(activeInsulinDate.addingTimeInterval(LoopCoreConstants.inputDataRecencyInterval+1))
+            }
+
+            // Steps start over at midnight
+            if let stepsDate = newEntry.stepsToday?.date,
+               let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: stepsDate)),
+               nextDay > newEntry.date
+            {
+                datesToRefreshWidget.append(nextDay)
+            }
+
             // Date context staleness changes
             datesToRefreshWidget.append(newEntry.contextUpdatedAt.addingTimeInterval(StatusWidgetTimelineProvider.stalenessAge+1))
 
@@ -169,7 +182,10 @@ class StatusWidgetTimelineProvider: TimelineProvider {
                 eventualGlucose: eventualGlucose,
                 preMealPresetAllowed: preMealPresetAllowed,
                 preMealPresetActive: preMealPresetActive,
-                customPresetActive: customPresetActive
+                customPresetActive: customPresetActive,
+                activeInsulin: context.activeInsulin,
+                activeInsulinDate: context.activeInsulinDate,
+                stepsToday: defaults.stepsTodayContext
             )
 
             self.log.default("StatusWidgetTimelimeEntry = %{public}@", String(describing: entry))

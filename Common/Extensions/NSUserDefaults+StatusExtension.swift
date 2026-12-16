@@ -12,6 +12,7 @@ extension UserDefaults {
     
     private enum Key: String {
         case StatusExtensionContext = "com.loopkit.Loop.StatusExtensionContext"
+        case StepsTodayContext = "com.loopkit.Loop.StepsTodayContext"
     }
 
     var statusExtensionContextObservableKey: String {
@@ -28,6 +29,15 @@ extension UserDefaults {
         }
         set {
             set(newValue?.rawValue, forKey: Key.StatusExtensionContext.rawValue)
+        }
+    }
+
+    var stepsTodayContext: StepsTodayContext? {
+        get {
+            return dictionary(forKey: Key.StepsTodayContext.rawValue).flatMap { StepsTodayContext(rawValue: $0) }
+        }
+        set {
+            set(newValue?.rawValue, forKey: Key.StepsTodayContext.rawValue)
         }
     }
 }

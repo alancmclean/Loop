@@ -61,6 +61,8 @@ final class ExtensionDataManager {
     }
     
     private func update() {
+        updateStepsToday()
+
         createStatusContext(glucoseUnit:  deviceManager.preferredGlucoseUnit) { (context) in
             if let context = context {
                 ExtensionDataManager.context = context
@@ -74,6 +76,20 @@ final class ExtensionDataManager {
         }
     }
     
+    /// Shares today's step total with the widget, which has no Health access of its own.
+    /// Health can't be read while the phone is locked, so a failed read keeps the last count.
+    private func updateStepsToday() {
+        guard let stepType = HKObjectType.quantityType(forIdentifier: .stepCount) else { return }
+
+        let now = Date()
+        let predicate = HKQuery.predicateForSamples(withStart: Calendar.current.startOfDay(for: now), end: now, options: .strictStartDate)
+        let query = HKStatisticsQuery(quantityType: stepType, quantitySamplePredicate: predicate, options: .cumulativeSum) { _, statistics, _ in
+            guard let sum = statistics?.sumQuantity() else { return }
+            ExtensionDataManager.defaults?.stepsTodayContext = StepsTodayContext(count: Int(sum.doubleValue(for: .count())), date: now)
+        }
+        deviceManager.healthStore.execute(query)
+    }
+
     private func createIntentsContext(_ completion: @escaping (_ context: IntentExtensionInfo?) -> Void) {
         let presets = deviceManager.loopManager.settings.overridePresets
         let info = IntentExtensionInfo(overridePresetNames: presets.map { $0.name })
@@ -166,6 +182,8 @@ final class ExtensionDataManager {
             context.cgmLifecycleProgressContext = DeviceLifecycleProgressContext(from: dataManager.cgmLifecycleProgress)
 
             context.carbsOnBoard = state.carbsOnBoard?.quantity.doubleValue(for: .gram())
+            context.activeInsulin = state.insulinOnBoard?.value
+            context.activeInsulinDate = state.insulinOnBoard?.startDate
             
             completionHandler(context)
         }

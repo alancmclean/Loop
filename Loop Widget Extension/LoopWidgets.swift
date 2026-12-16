@@ -15,6 +15,7 @@ struct LoopWidgets: WidgetBundle {
     var body: some Widget {
         if #available(iOS 16.1, *) {
             SystemStatusWidget()
+            GlanceWidget()
         }
         if #available(iOS 16.2, *) {
             GlucoseLiveActivityConfiguration()
