@@ -836,6 +836,71 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(decide(1.0, own: 1.2), 1.15)
     }
 
+    private func decideScale(_ claude: Double, own: Double?, glucose g: [AOGlucosePoint], deepMinutes: Double = 0, bigBlocked: String? = nil) -> Double? {
+        var c = enabledConfig
+        c.maxStepPerUpdate = 0.05
+        c.minScale = 0.1
+        c.maxScale = 2.0
+        var i = input([], [:], glucose: g, own: own)
+        i.extraFactors = [(reason: "Claude: x", factor: claude)]
+        i.deepReductionMinutes = deepMinutes
+        i.bigIncreaseBlocked = bigBlocked
+        guard case .apply(let s, _) = AODecisionEngine(config: c).decide(i) else { return nil }
+        return s
+    }
+
+    func testDeepCutsAreOnlyForAvoidingALowAndOnlyForAWhile() {
+        XCTAssertEqual(decideScale(0.1, own: 1.0, glucose: glucose(150, at: t0)), 0.1)
+        XCTAssertEqual(decideScale(0.1, own: 1.0, glucose: glucose(179, at: t0)), 0.1)
+        // High and not falling: held at 50%, also when it was already lower.
+        XCTAssertEqual(decideScale(0.1, own: 1.0, glucose: glucose(180, at: t0)), 0.5)
+        XCTAssertEqual(decideScale(0.1, own: 0.1, glucose: glucose(250, at: t0)), 0.5)
+        // High but falling fast: a deep cut may still prevent a low.
+        let falling = [AOGlucosePoint(date: t0.addingTimeInterval(-300), mgdl: 205), AOGlucosePoint(date: t0, mgdl: 190)]
+        XCTAssertEqual(decideScale(0.1, own: 1.0, glucose: falling), 0.1)
+        // Time limit.
+        XCTAssertEqual(decideScale(0.1, own: 1.0, glucose: glucose(110, at: t0), deepMinutes: 89), 0.1)
+        XCTAssertEqual(decideScale(0.1, own: 0.1, glucose: glucose(110, at: t0), deepMinutes: 90), 0.5)
+        // 50% and up isn't affected.
+        XCTAssertEqual(decideScale(0.6, own: 1.0, glucose: glucose(250, at: t0), deepMinutes: 200), 0.6)
+    }
+
+    func testRecoversQuicklyFromADeepCutButNotWhileLow() {
+        var scale = 0.1
+        var steps: [Double] = []
+        while scale < 0.95, steps.count < 30, let next = decideScale(1.0, own: scale, glucose: glucose(150, at: t0)) {
+            scale = next
+            steps.append(next)
+        }
+        XCTAssertEqual(steps, [0.3, 0.5, 0.7, 0.8, 0.85, 0.9, 0.95])
+        XCTAssertEqual(decideScale(1.0, own: 0.1, glucose: glucose(75, at: t0)), 0.15)
+    }
+
+    func testBigIncreasesNeedARealHigh() {
+        XCTAssertEqual(decideScale(1.8, own: 1.2, glucose: glucose(220, at: t0)), 1.25)
+        XCTAssertEqual(decideScale(1.8, own: 1.18, glucose: glucose(120, at: t0), bigBlocked: "x"), 1.2)
+        XCTAssertNotNil(AOClaude.bigIncreaseBlocked(latestGlucose: 139, iob: 1, typicalIOB: 2))
+        XCTAssertNil(AOClaude.bigIncreaseBlocked(latestGlucose: 140, iob: 3, typicalIOB: 2))
+        XCTAssertNotNil(AOClaude.bigIncreaseBlocked(latestGlucose: 220, iob: 3.1, typicalIOB: 2))
+        XCTAssertNotNil(AOClaude.bigIncreaseBlocked(latestGlucose: 220, iob: 1, typicalIOB: nil))
+        XCTAssertNotNil(AOClaude.bigIncreaseBlocked(latestGlucose: nil, iob: 1, typicalIOB: 2))
+    }
+
+    func testDeepReductionTimeIsCounted() {
+        var d = AODeepReduction()
+        func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+        for i in 0...6 { d.record(scale: 0.1, at: at(Double(i) * 5)) }
+        XCTAssertEqual(d.minutes(at: at(30)), 30, accuracy: 0.01)
+        // 50% and no override don't count, and a later stretch adds up.
+        d.record(scale: 0.5, at: at(35))
+        d.record(scale: nil, at: at(40))
+        for i in 0...4 { d.record(scale: 0.3, at: at(60 + Double(i) * 5)) }
+        XCTAssertEqual(d.minutes(at: at(80)), 50, accuracy: 0.01)
+        // Only the last 4 hours count.
+        XCTAssertEqual(d.minutes(at: at(255)), 35, accuracy: 0.01)
+        XCTAssertEqual(d.minutes(at: at(400)), 0, accuracy: 0.01)
+    }
+
     func testClaudeRequestAndReply() throws {
         let body = try XCTUnwrap(AOClaude.requestBody(model: "claude-sonnet-5-5", user: "hi"))
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
