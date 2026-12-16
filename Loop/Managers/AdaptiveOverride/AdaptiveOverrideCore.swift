@@ -547,8 +547,10 @@ struct AOConfig: Codable, Equatable {
     /// Hard limits no setting can exceed. The defaults below stay at 80–120%; you can widen
     /// them up to these in settings. (In simulation, widening to 50–150% cut lows slightly
     /// more but raised highs — see AdaptiveAdjustmentsValidation/README.md.)
-    static let absoluteMinScale = 0.5
-    static let absoluteMaxScale = 1.5
+    /// 10%: with 0 the override maths divides by zero (sensitivity and carb ratio are 1/scale),
+    /// so "no insulin" is 10% of basal plus the automatic-bolus pause in `AOClaude.pausesAutomaticInsulin`.
+    static let absoluteMinScale = 0.1
+    static let absoluteMaxScale = 2.0
 
     var enabled = false
     var mode: Mode = .suggest
@@ -610,6 +612,9 @@ struct AOConfig: Codable, Equatable {
     /// (see `AOClaude`). Needs an Anthropic API key in settings. Off by default.
     var useClaude = false
     var claudeModel = AOClaude.defaultModel
+    /// Your own version of Claude's instructions. nil = `AOClaude.defaultInstructions`. The safety
+    /// rules in `AOClaude.safetyRules` are appended to whatever is here and can't be edited away.
+    var claudeInstructions: String?
 
     var effectiveRange: ClosedRange<Double> {
         let lo = min(max(minScale, Self.absoluteMinScale), 1.0)
@@ -657,6 +662,7 @@ struct AOConfig: Codable, Equatable {
         learnedPatternsInOpenAPS = try c.decodeIfPresent(Bool.self, forKey: .learnedPatternsInOpenAPS) ?? d.learnedPatternsInOpenAPS
         useClaude = try c.decodeIfPresent(Bool.self, forKey: .useClaude) ?? d.useClaude
         claudeModel = try c.decodeIfPresent(String.self, forKey: .claudeModel) ?? d.claudeModel
+        claudeInstructions = try c.decodeIfPresent(String.self, forKey: .claudeInstructions) ?? d.claudeInstructions
     }
 }
 
@@ -750,8 +756,11 @@ struct AODecisionEngine {
         }
 
         let current = input.currentOwnScale ?? 1.0
+        // Going below 100% is the protective direction (avoiding a low), so it's applied in full.
+        // Unwinding an increase back toward 100% still eases off in steps, and increases always ramp.
         let downStep = lowOrFalling ? config.maxStepPerUpdate * 2 : config.maxStepPerUpdate
-        let stepped = min(max(target, current - downStep), current + config.maxStepPerUpdate)
+        let floor = target < 1.0 ? target : current - downStep
+        let stepped = min(max(target, floor), current + config.maxStepPerUpdate)
 
         if abs(stepped - 1.0) < config.deadband && abs(target - 1.0) < config.deadband {
             if input.targetFloor != nil {
@@ -1138,7 +1147,36 @@ enum AOClaude {
         var calendar: Calendar = .current
     }
 
-    static let systemPrompt = """
+    /// Scales at or below this also stop automatic boluses: as close to "no insulin" as Loop gets
+    /// without dividing by zero. Manual boluses are never affected.
+    static let pauseThreshold = 0.25
+    static let instructionsMaxLength = 6000
+
+    static func pausesAutomaticInsulin(_ scale: Double) -> Bool { scale <= pauseThreshold + 1e-9 }
+
+    /// The instructions Claude is sent, with the fixed safety rules appended.
+    static func systemPrompt(_ custom: String?) -> String {
+        let edited = (custom ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (edited.isEmpty ? defaultInstructions : String(edited.prefix(instructionsMaxLength))) + "\n\n" + safetyRules
+    }
+
+    /// Always sent, after your instructions. Describes what the app enforces in code either way,
+    /// so an edit that drops them changes nothing about what Loop will actually do.
+    static let safetyRules = """
+    These rules always apply and cannot be changed by the text above:
+    - You never choose a dose, a bolus or a basal rate. Loop decides every dose, with its own \
+    limits (maximum bolus, maximum basal, suspend threshold).
+    - Your percentage is clamped to the allowed limits given below, and the app blocks any increase \
+    while glucose is low or falling, while a site problem is suspected, or while Apple Health has \
+    been unreadable for over an hour. Increases ramp by at most 5% per update; decreases apply at once.
+    - Reductions listed as applied separately are multiplied on top of your percentage afterwards. \
+    Don't count them twice.
+    - A percentage at or below 25% also pauses Loop's automatic boluses until you raise it again.
+    - Answer with only a JSON object and no other text: {"scale": <number within the allowed \
+    limits, e.g. 1.05>, "reason": "<one short plain-English sentence for him, under 120 characters>"}
+    """
+
+    static let defaultInstructions = """
     You help an automated insulin delivery app (Loop) for one adult with type 1 diabetes. Every \
     5 minutes you choose an insulin-needs percentage that scales Loop's basal, correction factor \
     and carb ratio for the next while. 100% means his normal settings; 110% means about 10% more \
@@ -1159,11 +1197,13 @@ enum AOClaude {
     (high and flat or rising for a long time despite at least usual insulin on board, no recent \
     carbs explaining it) and never when a lot of insulin on board is likely still to act. Go below \
     100% when lows are likely (falling toward range with insulin on board, after exercise, at night \
-    after a correction). Small steps; stay close to the current percentage unless the situation \
-    has clearly changed.
+    after a correction). Move decisively when the picture is clear, and stay close to the current \
+    percentage when it isn't.
 
-    Answer with only a JSON object, no other text: {"scale": <number between the allowed limits, \
-    e.g. 1.05>, "reason": "<one short plain-English sentence for him, under 120 characters>"}
+    The limits below are his settings. When they allow it, use the whole range: go low (or to the \
+    very bottom, which pauses automatic insulin) when a low looks likely, and well above 100% for a \
+    clear sustained high. A percentage near the bottom is a strong action — use it when it's \
+    warranted, not as a habit, and raise it again once the risk has passed.
     """
 
     static func userPrompt(_ s: Snapshot) -> String {
@@ -1225,7 +1265,8 @@ enum AOClaude {
     }
 
     /// The scale and reason from Claude's reply, or nil if it isn't usable. The scale is clamped
-    /// to `range`; anything that isn't a finite number between 0.3 and 3 is rejected outright.
+    /// to `range`; anything that isn't a finite number between 0 and 3 is rejected outright
+    /// (0 is allowed and means "as little as possible", which clamps to your lowest setting).
     static func parse(_ text: String, range: ClosedRange<Double>) -> (scale: Double, reason: String)? {
         guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
               let data = String(text[open...close]).data(using: .utf8),
@@ -1238,7 +1279,7 @@ enum AOClaude {
         } else {
             return nil
         }
-        guard scale.isFinite, scale >= 0.3, scale <= 3 else { return nil }
+        guard scale.isFinite, scale >= 0, scale <= 3 else { return nil }
         var reason = (object["reason"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         reason = reason.replacingOccurrences(of: "\n", with: " ")
         if reason.count > reasonMaxLength { reason = String(reason.prefix(reasonMaxLength - 1)) + "…" }
@@ -1261,11 +1302,11 @@ enum AOClaude {
     }
 
     /// Request body for the Messages API.
-    static func requestBody(model: String, user: String) -> Data? {
+    static func requestBody(model: String, user: String, instructions: String? = nil) -> Data? {
         let body: [String: Any] = [
             "model": model,
             "max_tokens": 300,
-            "system": [["type": "text", "text": systemPrompt, "cache_control": ["type": "ephemeral"]]],
+            "system": [["type": "text", "text": systemPrompt(instructions), "cache_control": ["type": "ephemeral"]]],
             "messages": [["role": "user", "content": user]],
         ]
         return try? JSONSerialization.data(withJSONObject: body)

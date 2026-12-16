@@ -640,6 +640,12 @@ final class AdaptiveOverrideManager {
                         String(describing: active.map(\.id).sorted()), String(describing: autosens), String(describing: decision))
 
             let applied = await act(on: decision, mode: config.mode, ownActive: ownActive, now: now)
+
+            // At or below 25% of normal insulin needs, also stop automatic boluses: the closest
+            // Loop gets to no automatic insulin. Manual boluses and the pump itself are untouched.
+            if config.enabled, config.mode == .automatic, let applied, AOClaude.pausesAutomaticInsulin(applied) {
+                AOActivityGuard.shared.set(factor: 0, reason: "Insulin at \(AODecisionEngine.percent(applied))", at: now)
+            }
             if config.enabled {
                 recordTick(now: now, scale: applied ?? 1.0, signals: decisionSignals)
                 if siteFailure { await alertSiteFailure(now: now) }
@@ -855,7 +861,8 @@ final class AdaptiveOverrideManager {
             stepsLast2h: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now),
             lastNight: lastNight, calendar: rules.calendar)
 
-        let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot), key: key)
+        let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot),
+                                    instructions: config.claudeInstructions, key: key)
         guard let text = reply.text else {
             save("Claude didn't answer (\(reply.error ?? "unknown error")).", .claudeError)
             log.error("Claude: %{public}@", reply.error ?? "no reply")
@@ -872,8 +879,8 @@ final class AdaptiveOverrideManager {
         return fresh
     }
 
-    private func askClaude(model: String, prompt: String, key: String) async -> (text: String?, error: String?) {
-        guard let body = AOClaude.requestBody(model: model, user: prompt),
+    private func askClaude(model: String, prompt: String, instructions: String?, key: String) async -> (text: String?, error: String?) {
+        guard let body = AOClaude.requestBody(model: model, user: prompt, instructions: instructions),
               let url = URL(string: "https://api.anthropic.com/v1/messages") else { return (nil, "couldn't build the request") }
         var request = URLRequest(url: url, timeoutInterval: 40)
         request.httpMethod = "POST"

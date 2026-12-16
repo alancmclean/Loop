@@ -223,6 +223,13 @@ struct AdaptiveOverrideView: View {
                 Button("Save key") { viewModel.saveClaudeKey(claudeKeyDraft); claudeKeyDraft = "" }
                     .disabled(claudeKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            NavigationLink(destination: ClaudeInstructionsView(viewModel: viewModel)) {
+                HStack {
+                    Text("Instructions")
+                    Spacer()
+                    Text(viewModel.config.claudeInstructions == nil ? "Default" : "Edited").foregroundColor(.secondary)
+                }
+            }
             if viewModel.config.useClaude, let line = viewModel.claudeTestResult ?? viewModel.status.claude {
                 Text(line).font(.footnote).foregroundColor(.secondary)
             }
@@ -404,7 +411,7 @@ struct AdaptiveOverrideView: View {
     private var safetySection: some View {
         Section(header: Text("Safety limits")) {
             Text("""
-            • Default range 80–120%; you can widen it up to \(pct(AOConfig.absoluteMinScale))–\(pct(AOConfig.absoluteMaxScale))
+            • Default range 80–120%; you can widen it to \(pct(AOConfig.absoluteMinScale))–\(pct(AOConfig.absoluteMaxScale)), and at or below \(pct(AOClaude.pauseThreshold)) automatic boluses stop too
             • Changes at most 5% every 5 minutes
             • No increases below 90 mg/dL, when falling fast, or when a site problem is suspected
             • Never replaces an override you or a caregiver set
