@@ -262,6 +262,10 @@ class LoopAppManager: NSObject {
                                                           loopManager: deviceDataManager.loopManager)
         adaptiveOverrideManager?.start()
 
+        Task { @MainActor [deviceDataManager = deviceDataManager!] in
+            FoodPurchases.shared.configure(deviceManager: deviceDataManager)
+        }
+
         // Analytics: user properties
         analyticsServicesManager.identifyAppName(Bundle.main.bundleDisplayName)
 
@@ -564,6 +568,11 @@ extension LoopAppManager: DeviceOrientationController {
 
 extension LoopAppManager: UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if notification.request.identifier.hasPrefix(FoodPurchases.notificationPrefix) {
+            completionHandler([.sound, .list, .banner])
+            return
+        }
+
         switch notification.request.identifier {
         // TODO: Until these notifications are converted to use the new alert system, they shall still show in the foreground
         case LoopNotificationCategory.bolusFailure.rawValue,
@@ -583,6 +592,20 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if FoodPurchases.handles(response) {
+            let request = response.notification.request
+            let action = response.actionIdentifier
+            Task { @MainActor in
+                if let entry = await FoodPurchases.shared.handle(requestID: request.identifier, action: action, userInfo: request.content.userInfo) {
+                    let carbActivity = NSUserActivity.forNewCarbEntry()
+                    carbActivity.update(from: entry, isMissedMeal: false)
+                    self.rootViewController?.restoreUserActivityState(carbActivity)
+                }
+                completionHandler()
+            }
+            return
+        }
+
         switch response.actionIdentifier {
         case NotificationManager.Action.retryBolus.rawValue:
             if  let units = response.notification.request.content.userInfo[LoopNotificationUserInfoKey.bolusAmount.rawValue] as? Double,

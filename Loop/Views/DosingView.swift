@@ -82,6 +82,11 @@ struct DosingView: View {
                     }
                 }
             }
+            Section(footer: Text("Adjusts a little after you pay at a coffee shop or restaurant, and offers to log it and bolus.")) {
+                NavigationLink(destination: FoodPurchasesView()) {
+                    Label("Food purchases", systemImage: "creditcard")
+                }
+            }
             fineTuneSection
         }
         .insetGroupedListStyle()

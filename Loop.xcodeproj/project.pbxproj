@@ -76,6 +76,7 @@
 		A1F0C0DE5C4E11F0B0000003 /* InsulinHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5C4E11F0B0000004 /* InsulinHistoryView.swift */; };
 		C6BF5FCDAA013BC97AF5C85B /* WeeklyReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */; };
 		E70D741F7DA314C532DBCBF4 /* AdaptiveOverrideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */; };
+		A1C0DE0412F000001000B658 /* FoodPurchasesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0422F000001000B658 /* FoodPurchasesView.swift */; };
 		1DDE274024AEA4F200796622 /* NotificationsCriticalAlertPermissionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DA46B5F2492E2E300D71A63 /* NotificationsCriticalAlertPermissionsView.swift */; };
 		1DFE9E172447B6270082C280 /* UserNotificationAlertSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DFE9E162447B6270082C280 /* UserNotificationAlertSchedulerTests.swift */; };
 		3ED3198A2EB659E600820BCF /* GlucoseLiveActivityConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ED319882EB659E600820BCF /* GlucoseLiveActivityConfiguration.swift */; };
@@ -194,6 +195,7 @@
 		43C05CC721EC2ABC006FB252 /* IdentifiableClass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 434FF1E91CF26C29000DB779 /* IdentifiableClass.swift */; };
 		43C05CC821EC2ABC006FB252 /* IdentifiableClass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 434FF1E91CF26C29000DB779 /* IdentifiableClass.swift */; };
 		43C0944A1CACCC73001F6403 /* NotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C094491CACCC73001F6403 /* NotificationManager.swift */; };
+		A1C0DE0312F000001000B658 /* FoodPurchases.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0322F000001000B658 /* FoodPurchases.swift */; };
 		43C2FAE11EB656A500364AFF /* GlucoseEffectVelocity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C2FAE01EB656A500364AFF /* GlucoseEffectVelocity.swift */; };
 		43C513191E864C4E001547C7 /* GlucoseRangeSchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C513181E864C4E001547C7 /* GlucoseRangeSchedule.swift */; };
 		43CB2B2B1D924D450079823D /* WCSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CB2B2A1D924D450079823D /* WCSession.swift */; };
@@ -604,6 +606,7 @@
 		273DEAAFCCF5453DC8C2972F /* WeeklyReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF65B27B8E918648056E4A14 /* WeeklyReportTests.swift */; };
 		A1F0C0DE5C4E11F0B0000001 /* HomeScreenshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5C4E11F0B0000002 /* HomeScreenshotTests.swift */; };
 		A1F0C0DE5C4E11F0B00000A1 /* HomeStatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5C4E11F0B00000A2 /* HomeStatsTests.swift */; };
+		A1C0DE0512F000001000B658 /* FoodPurchasesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0522F000001000B658 /* FoodPurchasesTests.swift */; };
 		E9C58A7C24DB529A00487A17 /* momentum_effect_bouncing.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7724DB529A00487A17 /* momentum_effect_bouncing.json */; };
 		E9C58A7D24DB529A00487A17 /* basal_profile.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7824DB529A00487A17 /* basal_profile.json */; };
 		E9C58A7E24DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7924DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json */; };
@@ -833,6 +836,7 @@
 		A1F0C0DE5C4E11F0B0000004 /* InsulinHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsulinHistoryView.swift; sourceTree = "<group>"; };
 		F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyReportView.swift; sourceTree = "<group>"; };
 		4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverrideView.swift; sourceTree = "<group>"; };
+		A1C0DE0422F000001000B658 /* FoodPurchasesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodPurchasesView.swift; sourceTree = "<group>"; };
 		1DFE9E162447B6270082C280 /* UserNotificationAlertSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserNotificationAlertSchedulerTests.swift; sourceTree = "<group>"; };
 		3ED319862EB659E600820BCF /* BasalViewActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BasalViewActivity.swift; sourceTree = "<group>"; };
 		3ED319872EB659E600820BCF /* ChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartView.swift; sourceTree = "<group>"; };
@@ -954,6 +958,7 @@
 		43C05CC121EC06E4006FB252 /* LessonConfigurationViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LessonConfigurationViewController.swift; sourceTree = "<group>"; };
 		43C05CC921EC382B006FB252 /* NumberEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NumberEntry.swift; sourceTree = "<group>"; };
 		43C094491CACCC73001F6403 /* NotificationManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = NotificationManager.swift; sourceTree = "<group>"; };
+		A1C0DE0322F000001000B658 /* FoodPurchases.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodPurchases.swift; sourceTree = "<group>"; };
 		43C246A71D89990F0031F8D1 /* Crypto.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = Crypto.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		43C2FAE01EB656A500364AFF /* GlucoseEffectVelocity.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = GlucoseEffectVelocity.swift; sourceTree = "<group>"; };
 		43C3B6F620BBCAA30026CAFA /* PumpManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PumpManager.swift; sourceTree = "<group>"; };
@@ -1440,6 +1445,7 @@
 		FF65B27B8E918648056E4A14 /* WeeklyReportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyReportTests.swift; sourceTree = "<group>"; };
 		A1F0C0DE5C4E11F0B0000002 /* HomeScreenshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreenshotTests.swift; sourceTree = "<group>"; };
 		A1F0C0DE5C4E11F0B00000A2 /* HomeStatsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeStatsTests.swift; sourceTree = "<group>"; };
+		A1C0DE0522F000001000B658 /* FoodPurchasesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodPurchasesTests.swift; sourceTree = "<group>"; };
 		E9C58A7724DB529A00487A17 /* momentum_effect_bouncing.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = momentum_effect_bouncing.json; sourceTree = "<group>"; };
 		E9C58A7824DB529A00487A17 /* basal_profile.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = basal_profile.json; sourceTree = "<group>"; };
 		E9C58A7924DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = dynamic_glucose_effect_partially_observed.json; sourceTree = "<group>"; };
@@ -1610,6 +1616,7 @@
 				FF65B27B8E918648056E4A14 /* WeeklyReportTests.swift */,
 				A1F0C0DE5C4E11F0B0000002 /* HomeScreenshotTests.swift */,
 				A1F0C0DE5C4E11F0B00000A2 /* HomeStatsTests.swift */,
+				A1C0DE0522F000001000B658 /* FoodPurchasesTests.swift */,
 				E950CA9029002D9000B5B692 /* LoopDataManagerDosingTests.swift */,
 				E9B3552C293592B40076AB04 /* MealDetectionManagerTests.swift */,
 				1D70C40026EC0F9D00C62570 /* SupportManagerTests.swift */,
@@ -2043,6 +2050,7 @@
 				A1F0C0DE5C4E11F0B0000004 /* InsulinHistoryView.swift */,
 				F4C095263127FF6D4AC5DA72 /* WeeklyReportView.swift */,
 				4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */,
+				A1C0DE0422F000001000B658 /* FoodPurchasesView.swift */,
 				DDC389FB2A2BC6670066E2E8 /* SettingsView+algorithmExperimentsSection.swift */,
 				C1DE5D22251BFC4D00439E49 /* SimpleBolusView.swift */,
 				43F64DD81D9C92C900D24DC6 /* TitleSubtitleTableViewCell.swift */,
@@ -2081,6 +2089,7 @@
 				CB67CAA217F33BA697596D5A /* AdaptiveOverrideLearning.swift */,
 				AE7321D7F36CB5DA8DD9801B /* AdaptiveOverrideCore.swift */,
 				43C094491CACCC73001F6403 /* NotificationManager.swift */,
+				A1C0DE0322F000001000B658 /* FoodPurchases.swift */,
 				A97F250725E056D500F0EE19 /* OnboardingManager.swift */,
 				432E73CA1D24B3D6009AD15D /* RemoteDataServicesManager.swift */,
 				B4D904402AA8989100CBD826 /* StatefulPluginManager.swift */,
@@ -3537,6 +3546,7 @@
 				1DB1065124467E18005542BD /* AlertManager.swift in Sources */,
 				1D9650C82523FBA100A1370B /* DeviceDataManager+BolusEntryViewModelDelegate.swift in Sources */,
 				43C0944A1CACCC73001F6403 /* NotificationManager.swift in Sources */,
+				A1C0DE0312F000001000B658 /* FoodPurchases.swift in Sources */,
 				149A28E42A8A63A700052EDF /* FavoriteFoodDetailView.swift in Sources */,
 				1DDE274024AEA4F200796622 /* NotificationsCriticalAlertPermissionsView.swift in Sources */,
 				A9A056B524B94123007CF06D /* CriticalEventLogExportViewModel.swift in Sources */,
@@ -3601,6 +3611,7 @@
 				A1F0C0DE5C4E11F0B0000003 /* InsulinHistoryView.swift in Sources */,
 				C6BF5FCDAA013BC97AF5C85B /* WeeklyReportView.swift in Sources */,
 				E70D741F7DA314C532DBCBF4 /* AdaptiveOverrideView.swift in Sources */,
+				A1C0DE0412F000001000B658 /* FoodPurchasesView.swift in Sources */,
 				A9B607B0247F000F00792BE4 /* UserNotifications+Loop.swift in Sources */,
 				84AB0A833008A62400A13446 /* SceneDelegate.swift in Sources */,
 				43F89CA322BDFBBD006BB54E /* UIActivityIndicatorView.swift in Sources */,
@@ -3835,6 +3846,7 @@
 				273DEAAFCCF5453DC8C2972F /* WeeklyReportTests.swift in Sources */,
 				A1F0C0DE5C4E11F0B0000001 /* HomeScreenshotTests.swift in Sources */,
 				A1F0C0DE5C4E11F0B00000A1 /* HomeStatsTests.swift in Sources */,
+				A1C0DE0512F000001000B658 /* FoodPurchasesTests.swift in Sources */,
 				E98A55F324EDD9530008715D /* MockSettingsStore.swift in Sources */,
 				C165756F2534C468004AE16E /* SimpleBolusViewModelTests.swift in Sources */,
 				A96DAC2A2838EF8A00D94E38 /* DiagnosticLogTests.swift in Sources */,
