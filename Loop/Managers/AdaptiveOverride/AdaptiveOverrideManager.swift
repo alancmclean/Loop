@@ -546,19 +546,21 @@ final class AdaptiveOverrideManager {
             var dosingConfig = config
             if orefActive { dosingConfig.useAutosens = false }
 
-            // Claude: its percentage replaces the learned patterns; ride/workout reductions stay.
+            // Claude: its percentage replaces the learned patterns; the reductions that protect
+            // against lows (before/after rides, moving around, alcohol, stacking guard) stay.
             var decisionSignals = active
             var claudeLine: String?
             if config.enabled && config.useClaude {
-                let rideReasons: Set<String> = ["Workout soon", "Ride home likely"]
-                let rideExtras = extras.filter { rideReasons.contains($0.reason) }
-                var others = rideExtras.map { "\($0.reason) \(AODecisionEngine.percent($0.factor))" }
+                let rideExtras = AOClaude.keptExtras(extras)
+                let keptSignals = AOClaude.keptSignals(active, factors: learnedFactors)
+                var others: [String] = keptSignals.sorted().map { "\($0.displayName) \(AODecisionEngine.percent(learnedFactors.factor(for: $0)))" }
+                others += rideExtras.map { "\($0.reason) \(AODecisionEngine.percent($0.factor))" }
                 let bolusGuard = AOActivityGuard.shared.automaticBolusFactor(at: now)
                 if let why = bolusGuard.reason { others.append("automatic boluses \(AODecisionEngine.percent(bolusGuard.factor)) (\(why))") }
                 let answer = await claudeAnswer(now: now, glucose: glucose, doses: doses, context: context, detected: Set(activeAll.keys).union(active),
                                                 otherAdjustments: others, dayForecast: dayForecast, siteFailure: siteFailure,
                                                 currentScale: ownActive?.settings.insulinNeedsScaleFactor ?? 1.0, config: config)
-                decisionSignals = []
+                decisionSignals = keptSignals
                 extras = rideExtras
                 dosingConfig.useAutosens = false
                 if let answer {
