@@ -33,6 +33,28 @@ struct StatusWidgetTimelimeEntry: TimelineEntry {
     let preMealPresetAllowed: Bool
     let preMealPresetActive: Bool
     let customPresetActive: Bool
+
+    var activeInsulin: Double? = nil
+    var activeInsulinDate: Date? = nil
+    var stepsToday: StepsTodayContext? = nil
+
+    /// Active insulin in units, or nil once the value is too old to show as current
+    var freshActiveInsulin: Double? {
+        guard let activeInsulin, let activeInsulinDate,
+              date - activeInsulinDate < LoopCoreConstants.inputDataRecencyInterval
+        else {
+            return nil
+        }
+        return activeInsulin
+    }
+
+    /// Steps counted on the day of this entry, or nil if the last count is from an earlier day
+    var currentStepsToday: Int? {
+        guard let stepsToday, Calendar.current.isDate(stepsToday.date, inSameDayAs: date) else {
+            return nil
+        }
+        return stepsToday.count
+    }
     
     // Whether context data is old
     var contextIsStale: Bool {
