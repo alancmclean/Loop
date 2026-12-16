@@ -136,8 +136,8 @@ final class AdaptiveOverrideTests: XCTestCase {
 
     func testClampedToAbsoluteLimits() {
         var config = enabledConfig
-        config.minScale = 0.2
-        let d = AODecisionEngine(config: config).decide(input([.exerciseEarly, .lowHRV], [.exerciseEarly: 0.6, .lowHRV: 0.6], glucose: glucose(150, at: t0)))
+        config.minScale = 0.02   // past the hard limit
+        let d = AODecisionEngine(config: config).decide(input([.exerciseEarly, .lowHRV], [.exerciseEarly: 0.2, .lowHRV: 0.2], glucose: glucose(150, at: t0)))
         guard case .apply(let scale, _) = d else { return XCTFail("Expected apply, got \(d)") }
         XCTAssertEqual(scale, AOConfig.absoluteMinScale, accuracy: 0.001)
     }
@@ -772,7 +772,7 @@ final class AdaptiveOverrideTests: XCTestCase {
         var c = AOConfig()
         c.learningStrength = .strong      // widens the learned patterns' top to 130%
         XCTAssertEqual(AOClaude.range(c), 0.8...1.2)
-        c.minScale = 0.2; c.maxScale = 2.0
+        c.minScale = 0.02; c.maxScale = 2.5   // past the hard limits
         XCTAssertEqual(AOClaude.range(c), AOConfig.absoluteMinScale...AOConfig.absoluteMaxScale)
     }
 
