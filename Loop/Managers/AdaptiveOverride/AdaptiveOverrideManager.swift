@@ -111,7 +111,7 @@ final class AdaptiveOverrideManager {
         case suggestions, report, lastWeeklyAt, siteAlerts, remindedHabits, effectivenessNotes, lastSuggestedScale
         case todProfile, workoutHabits, workoutPrepUntil, typicalIOB, daySummaries
         case reportSettings, lastReportBoundary, motionSessions, usualBedtime
-        case claudeAnswer, claudeError, deepReduction
+        case claudeAnswer, claudeError, deepReduction, nightIncreasesReset
         var full: String { "com.loopkit.Loop.AdaptiveOverride." + rawValue }
     }
 
@@ -425,6 +425,13 @@ final class AdaptiveOverrideManager {
 
         do {
             let config = self.config
+            if !defaults.bool(forKey: Key.nightIncreasesReset.full) {
+                // Once: before increases also apply overnight (see `resetNightIncreases`).
+                var profile = timeOfDayProfile
+                profile.resetNightIncreases()
+                save(profile, .todProfile)
+                defaults.set(true, forKey: Key.nightIncreasesReset.full)
+            }
             if config.enabled && now.timeIntervalSince(learnedFactors.learnedAt) > relearnInterval {
                 do {
                     try await relearn(now: now)
@@ -440,7 +447,7 @@ final class AdaptiveOverrideManager {
             async let contextTask = fetchLiveContext(start: dayAgo.addingTimeInterval(-rules.exerciseLateWindow), now: now)
             let (glucoseSamples, rawDoses, live) = try await (glucoseTask, dosesTask, contextTask)
             let baseContext = live.context
-            let healthStale = AOHealthFreshness.isStale(readAt: live.healthReadAt, now: now)
+            let healthStale = AOHealthFreshness.isStale(readAt: live.healthReadAt, motionReadable: baseContext.motionReadable, now: now)
 
             let glucose = glucoseSamples.map(Self.point)
             let doses = rawDoses.map(Self.dose)
@@ -598,7 +605,7 @@ final class AdaptiveOverrideManager {
                 let bolusGuard = AOActivityGuard.shared.automaticBolusFactor(at: now)
                 if let why = bolusGuard.reason { others.append("automatic boluses \(AODecisionEngine.percent(bolusGuard.factor)) (\(why))") }
                 if let foodPurchase { others.append("\(foodPurchase.reason) \(AODecisionEngine.percent(foodPurchase.factor))") }
-                // Not asked on old information (phone locked for over an hour).
+                // Not asked when there's no way to tell what he's been doing.
                 var answer: AOClaude.Answer?
                 if !healthStale {
                     answer = await claudeAnswer(now: now, glucose: glucose, doses: doses, context: context, detected: Set(activeAll.keys).union(active),
@@ -613,7 +620,7 @@ final class AdaptiveOverrideManager {
                     extras.append((reason: "Claude: \(answer.reason)", factor: answer.scale))
                     claudeLine = "Claude (\(AOClaude.models.first { $0.id == answer.model }?.name ?? answer.model)) at \(DateFormatter.localizedString(from: answer.askedAt, dateStyle: .none, timeStyle: .short)): \(AODecisionEngine.percent(answer.scale)) — \(answer.reason)"
                 } else {
-                    let why = healthStale ? "Phone locked for over an hour, so Claude wasn't asked." : load(.claudeError, as: String.self) ?? "No answer yet"
+                    let why = healthStale ? "No activity data while the phone is locked, so Claude wasn't asked." : load(.claudeError, as: String.self) ?? "No answer yet"
                     claudeLine = why + " Loop is easing back to your normal settings."
                 }
             }
@@ -630,6 +637,9 @@ final class AdaptiveOverrideManager {
                 }
                 extras.append((reason: reason, factor: foodPurchase.factor))
             }
+
+            // Asleep, usually: increases still work, but the total stays at 120% or less.
+            bigIncreaseBlocked = bigIncreaseBlocked ?? AOHealthFreshness.bigIncreaseBlocked(readAt: live.healthReadAt, now: now)
 
             let decision = AODecisionEngine(config: dosingConfig).decide(AODecisionInput(
                 now: now,
@@ -1090,12 +1100,14 @@ final class AdaptiveOverrideManager {
     /// For the 5-minute update: with the phone locked, uses what was last read from Health, so the
     /// low protections, ride detection and reductions don't stop. Only called from `update`.
     private func fetchLiveContext(start: Date, now: Date) async throws -> (context: AOContext, healthReadAt: Date?) {
-        let health: HealthReadings
+        var health: HealthReadings
         do {
             health = try await readHealth(start: start, end: now, now: now, physiologyDays: 32)
             lastHealthReadings = health
         } catch let error where Self.isHealthLocked(error) {
             health = lastHealthReadings ?? HealthReadings()
+            // Steps since then from the phone itself; otherwise hours of walking would look like sleep.
+            health.steps += await pedometerHourlySteps(from: health.readAt ?? start, to: now)
         }
         return (try await makeContext(health: health, start: start, end: now, now: now), health.readAt)
     }
@@ -1115,7 +1127,9 @@ final class AdaptiveOverrideManager {
         return AOContext(workouts: AOMotionWorkoutDetector.merge(health: health.workouts, motion: liveSessions), nights: rules.nights(from: health.sleep),
                          siteChanges: mergeSiteChanges(pump: p, manual: manualSiteChanges),
                          hrv: health.physiology.hrv, restingHeartRate: health.physiology.rhr, wristTemperature: health.physiology.temp,
-                         logs: logs, steps: steps)
+                         logs: logs, steps: steps,
+                         // The log always has entries for a 13-hour window, so empty means it couldn't be read.
+                         motionReadable: !motionSamples.isEmpty)
     }
 
     /// Pump-reported changes are the source of truth for timing; a manual log within 3 h
@@ -1262,6 +1276,21 @@ final class AdaptiveOverrideManager {
             }
             healthStore.execute(query)
         }
+    }
+
+    /// Pedometer steps hour by hour, stamped mid-way like `fetchHourlySteps`. The phone keeps 7 days.
+    private func pedometerHourlySteps(from start: Date, to end: Date) async -> [AOMetricSample] {
+        var out: [AOMetricSample] = []
+        var from = start
+        while from < end {
+            let hourEnd = rules.calendar.dateInterval(of: .hour, for: from)?.end ?? from.addingTimeInterval(3600)
+            let to = min(hourEnd, end)
+            if let steps = await pedometerSteps(from: from, to: to), steps > 0 {
+                out.append(AOMetricSample(date: from.addingTimeInterval(to.timeIntervalSince(from) / 2), value: steps))
+            }
+            from = to
+        }
+        return out
     }
 
     private func pedometerSteps(from start: Date, to end: Date) async -> Double? {
