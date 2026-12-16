@@ -78,6 +78,8 @@ final class AdaptiveOverrideManager {
     private let pedometer = CMPedometer()
     /// Target floor wanted by the latest update (used when building / refreshing our override).
     private var desiredTargetFloor: Double?
+    /// Lowered target range after a food purchase. Never set together with a floor.
+    private var desiredLoweredTarget: ClosedRange<Double>?
     private var observerQueries: [HKObserverQuery] = []
     private var isRunning = false
     private var physiologyCache: (fetchedAt: Date, hrv: [AOMetricSample], rhr: [AOMetricSample], temp: [AOMetricSample])?
@@ -533,6 +535,27 @@ final class AdaptiveOverrideManager {
                 }
             }
 
+            // Food bought recently: a little more insulin and a lower target, unless something argues against it.
+            await FoodPurchases.shared.recordOutcomes(glucose: glucose, now: now)
+            var foodPurchase: (reason: String, factor: Double, targetDrop: Double)?
+            if config.enabled, let food = await FoodPurchases.shared.active(at: now) {
+                let covered = await isCovered(food.purchase, doses: doses, now: now)
+                let hour = rules.calendar.component(.hour, from: now)
+                let blocked = FoodPurchaseRules.blocked(FoodPurchaseRules.Conditions(
+                    now: now,
+                    glucose: glucose,
+                    siteFailureSuspected: siteFailure,
+                    needsLessInsulin: prep || targetFloor != nil || activeAll[.exerciseEarly] != nil || activeAll[.alcohol] != nil,
+                    highInsulinOnBoard: AOStackingGuard().active(iob: AOInsulinModel.onBoard(doses, at: now), typicalIOB: typicalIOB[hour],
+                                                                 glucose: glucose.filter { $0.date >= now.addingTimeInterval(-20 * 60) }),
+                    alreadyCovered: covered))
+                if let blocked {
+                    log.default("Food purchase: no increase, %{public}@", blocked)
+                } else {
+                    foodPurchase = (reason: "Food purchase (\(food.purchase.size.displayName))", factor: food.plan.scale, targetDrop: food.plan.targetDrop)
+                }
+            }
+
             // Automatic-bolus damping around activity (read by LoopDataManager for both algorithms).
             if config.enabled && config.dampAutomaticBolusesAroundActivity {
                 let g = AOActivityGuard.factor(now: now, workouts: context.workouts, prepActive: prep,
@@ -557,6 +580,7 @@ final class AdaptiveOverrideManager {
                 others += rideExtras.map { "\($0.reason) \(AODecisionEngine.percent($0.factor))" }
                 let bolusGuard = AOActivityGuard.shared.automaticBolusFactor(at: now)
                 if let why = bolusGuard.reason { others.append("automatic boluses \(AODecisionEngine.percent(bolusGuard.factor)) (\(why))") }
+                if let foodPurchase { others.append("\(foodPurchase.reason) \(AODecisionEngine.percent(foodPurchase.factor))") }
                 let answer = await claudeAnswer(now: now, glucose: glucose, doses: doses, context: context, detected: Set(activeAll.keys).union(active),
                                                 otherAdjustments: others, dayForecast: dayForecast, siteFailure: siteFailure,
                                                 currentScale: ownActive?.settings.insulinNeedsScaleFactor ?? 1.0, config: config)
@@ -571,6 +595,19 @@ final class AdaptiveOverrideManager {
                 }
             }
 
+            var loweredTarget: ClosedRange<Double>?
+            if let foodPurchase {
+                // Where other patterns call for clearly less insulin, the target stays as it is.
+                let others = decisionSignals.reduce(1.0) { $0 * learnedFactors.factor(for: $1) } * extras.reduce(1.0) { $0 * $1.factor }
+                var reason = foodPurchase.reason
+                if others >= 0.9, foodPurchase.targetDrop > 0, let scheduled = scheduledTarget(at: now),
+                   let lowered = FoodPurchaseRules.loweredTarget(scheduled, drop: foodPurchase.targetDrop) {
+                    loweredTarget = lowered
+                    reason += ", target lowered to \(Int(lowered.lowerBound))"
+                }
+                extras.append((reason: reason, factor: foodPurchase.factor))
+            }
+
             let decision = AODecisionEngine(config: dosingConfig).decide(AODecisionInput(
                 now: now,
                 activeSignals: decisionSignals,
@@ -583,6 +620,7 @@ final class AdaptiveOverrideManager {
                 extraFactors: extras,
                 targetFloor: targetFloor))
             desiredTargetFloor = targetFloor
+            desiredLoweredTarget = targetFloor == nil ? loweredTarget : nil
 
             log.default("Signals %{public}@ autosens %{public}@ -> %{public}@",
                         String(describing: active.map(\.id).sorted()), String(describing: autosens), String(describing: decision))
@@ -616,7 +654,7 @@ final class AdaptiveOverrideManager {
             let id = UUID()
             let override = TemporaryScheduleOverride(
                 context: .custom,
-                settings: Self.overrideSettings(scale: scale, targetFloor: desiredTargetFloor),
+                settings: Self.overrideSettings(scale: scale, target: desiredTarget),
                 startDate: now,
                 duration: .finite(overrideLifetime),
                 enactTrigger: .local,
@@ -625,8 +663,7 @@ final class AdaptiveOverrideManager {
             await loopManager.enactOverride(override)
             let previous = ownActive?.settings.insulinNeedsScaleFactor ?? 1.0
             // Notify on meaningful changes only, not every 5% ramp step.
-            let previousFloor = ownActive?.settings.targetRange?.lowerBound.doubleValue(for: .milligramsPerDeciliter)
-            if abs(scale - previous) >= 0.1 || ownActive == nil || previousFloor != desiredTargetFloor {
+            if abs(scale - previous) >= 0.1 || ownActive == nil || !hasDesiredTarget(ownActive) {
                 let title = abs(scale - 1.0) < 0.005 && desiredTargetFloor != nil
                     ? "Target raised to \(Int(desiredTargetFloor!))"
                     : "Insulin adjusted to \(AODecisionEngine.percent(scale))"
@@ -645,10 +682,9 @@ final class AdaptiveOverrideManager {
 
         case .noChange:
             guard var own = ownActive else { return nil }
-            let ownFloor = own.settings.targetRange?.lowerBound.doubleValue(for: .milligramsPerDeciliter)
-            if mode == .automatic, ownFloor != desiredTargetFloor {
+            if mode == .automatic, !hasDesiredTarget(own) {
                 // Same scale, different target (e.g. post-exercise window ended): update in place.
-                own.settings = Self.overrideSettings(scale: own.settings.insulinNeedsScaleFactor ?? 1.0, targetFloor: desiredTargetFloor)
+                own.settings = Self.overrideSettings(scale: own.settings.insulinNeedsScaleFactor ?? 1.0, target: desiredTarget)
                 own.scheduledEndDate = now.addingTimeInterval(overrideLifetime)
                 await loopManager.enactOverride(own)
             } else if mode == .automatic, own.scheduledEndDate.timeIntervalSince(now) < refreshWhenRemaining {
@@ -659,9 +695,37 @@ final class AdaptiveOverrideManager {
         }
     }
 
-    private static func overrideSettings(scale: Double, targetFloor: Double?) -> TemporaryScheduleOverrideSettings {
-        let range = targetFloor.map {
-            HKQuantity(unit: .milligramsPerDeciliter, doubleValue: $0)...HKQuantity(unit: .milligramsPerDeciliter, doubleValue: $0 + 10)
+    /// The target our override should have: raised (e.g. after exercise), lowered (after a food purchase), or nil for your normal one.
+    private var desiredTarget: ClosedRange<Double>? {
+        desiredTargetFloor.map { $0...($0 + 10) } ?? desiredLoweredTarget
+    }
+
+    private func hasDesiredTarget(_ override: TemporaryScheduleOverride?) -> Bool {
+        let range = override?.settings.targetRange
+        guard let range, let desired = desiredTarget else { return range == nil && desiredTarget == nil }
+        return abs(range.lowerBound.doubleValue(for: .milligramsPerDeciliter) - desired.lowerBound) < 0.5
+            && abs(range.upperBound.doubleValue(for: .milligramsPerDeciliter) - desired.upperBound) < 0.5
+    }
+
+    private func scheduledTarget(at date: Date) -> ClosedRange<Double>? {
+        guard let range = loopManager.settings.glucoseTargetRangeSchedule?.quantityRange(at: date) else { return nil }
+        let low = range.lowerBound.doubleValue(for: .milligramsPerDeciliter)
+        let high = range.upperBound.doubleValue(for: .milligramsPerDeciliter)
+        return min(low, high)...max(low, high)
+    }
+
+    /// Carbs or a manual bolus already entered for this purchase. Unreadable carbs count as covered.
+    private func isCovered(_ purchase: FoodPurchase, doses: [AOInsulinDose], now: Date) async -> Bool {
+        guard let carbStore,
+              let carbs = try? await carbStore.getCarbEntries(start: purchase.date.addingTimeInterval(-FoodPurchaseRules.coveredWindow),
+                                                              end: now.addingTimeInterval(3600)) else { return true }
+        return FoodPurchaseRules.isCovered(purchase, carbDates: carbs.map(\.startDate),
+                                           bolusDates: doses.filter { $0.isBolus && $0.isManual }.map(\.start))
+    }
+
+    private static func overrideSettings(scale: Double, target: ClosedRange<Double>?) -> TemporaryScheduleOverrideSettings {
+        let range = target.map {
+            HKQuantity(unit: .milligramsPerDeciliter, doubleValue: $0.lowerBound)...HKQuantity(unit: .milligramsPerDeciliter, doubleValue: $0.upperBound)
         }
         return TemporaryScheduleOverrideSettings(targetRange: range, insulinNeedsScaleFactor: scale)
     }
