@@ -502,6 +502,22 @@ struct AOMealDetector {
     }
 }
 
+// MARK: - Apple Health while the phone is locked
+
+/// iOS makes Apple Health unreadable some minutes after the phone locks. The layer then carries on
+/// with the last workouts, sleep and steps it read (they age normally), plus live motion, glucose
+/// and insulin, which stay readable. Reductions and every guard keep working for as long as
+/// that lasts; increases only for `increaseWindow` (an override lasted about that long before, too).
+enum AOHealthFreshness {
+    static let increaseWindow: TimeInterval = 60 * 60
+
+    /// `readAt` is the last successful read; nil when there hasn't been one since the app started.
+    static func isStale(readAt: Date?, now: Date) -> Bool {
+        guard let readAt else { return true }
+        return now.timeIntervalSince(readAt) > increaseWindow
+    }
+}
+
 // MARK: - Real-time decision
 
 struct AOConfig: Codable, Equatable {
@@ -657,6 +673,8 @@ struct AODecisionInput {
     var autosens: Double = 1.0
     var recentGlucose: [AOGlucosePoint]
     var siteFailureSuspected = false
+    /// Apple Health hasn't been readable for a while (see `AOHealthFreshness`): reductions only.
+    var healthDataStale = false
     var currentOwnScale: Double?
     var otherOverrideActive = false
     /// Multipliers from the time-of-day profile, workout prep and stacking guard, with reasons.
@@ -724,6 +742,11 @@ struct AODecisionEngine {
             // More insulin into a failing site doesn't help and stacks up for when it's fixed.
             target = 1.0
             reasons.append("Increase blocked: possible site problem")
+        }
+        if input.healthDataStale && target > 1.0 {
+            // A workout or other change may have been missed, so don't add insulin on old information.
+            target = 1.0
+            reasons.append("Increase paused: phone locked for over an hour")
         }
 
         let current = input.currentOwnScale ?? 1.0
@@ -972,6 +995,9 @@ struct AOTimeOfDayProfile: Codable, Equatable {
         range = strength.todRange
         highThreshold = strength.todHighThreshold
     }
+
+    /// One step a day: "Learn now" more often than that would count the same week of readings twice.
+    func isDue(now: Date) -> Bool { now.timeIntervalSince(updatedAt) >= 20 * 3600 }
 
     mutating func update(glucose: [AOGlucosePoint], now: Date, calendar: Calendar = .current) {
         var byHour: [Int: [Double]] = [:]
