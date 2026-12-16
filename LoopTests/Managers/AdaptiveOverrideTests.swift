@@ -165,6 +165,43 @@ final class AdaptiveOverrideTests: XCTestCase {
                        .noChange(reason: "No adjustment needed"))
     }
 
+    // MARK: Phone locked (Apple Health unreadable)
+
+    func testHealthFreshnessWindow() {
+        XCTAssertFalse(AOHealthFreshness.isStale(readAt: t0, now: t0))
+        XCTAssertFalse(AOHealthFreshness.isStale(readAt: t0, now: m(60, from: t0)))
+        XCTAssertTrue(AOHealthFreshness.isStale(readAt: t0, now: m(61, from: t0)))
+        XCTAssertTrue(AOHealthFreshness.isStale(readAt: nil, now: t0))   // nothing read since the app started
+    }
+
+    func testStaleHealthBlocksIncreasesButKeepsReductions() {
+        var up = input([.illness], [.illness: 1.2], glucose: glucose(220, at: t0))
+        up.healthDataStale = true
+        XCTAssertEqual(AODecisionEngine(config: enabledConfig).decide(up), .noChange(reason: "No adjustment needed"))
+
+        // An increase already running eases off in the normal 5% steps.
+        var c = enabledConfig; c.maxStepPerUpdate = 0.05
+        up.currentOwnScale = 1.15
+        guard case .apply(let eased, let reasons) = AODecisionEngine(config: c).decide(up) else { return XCTFail("Expected apply") }
+        XCTAssertEqual(eased, 1.10, accuracy: 0.001)
+        XCTAssertTrue(reasons.contains("Increase paused: phone locked for over an hour"))
+
+        var down = input([.exerciseEarly], [.exerciseEarly: 0.8], glucose: glucose(150, at: t0))
+        let unlocked = AODecisionEngine(config: enabledConfig).decide(down)
+        down.healthDataStale = true
+        XCTAssertEqual(AODecisionEngine(config: enabledConfig).decide(down), unlocked)
+        guard case .apply(let scale, _) = unlocked else { return XCTFail("Expected apply") }
+        XCTAssertEqual(scale, 0.8, accuracy: 0.001)
+    }
+
+    func testTimeOfDayProfileStepsOnceADay() {
+        var p = AOTimeOfDayProfile()
+        XCTAssertTrue(p.isDue(now: t0))
+        p.update(glucose: [], now: t0, calendar: utc)
+        XCTAssertFalse(p.isDue(now: h(1)))
+        XCTAssertTrue(p.isDue(now: h(24)))
+    }
+
     func testAutosensClampedAndCombined() {
         var config = enabledConfig
         config.useAutosens = true
