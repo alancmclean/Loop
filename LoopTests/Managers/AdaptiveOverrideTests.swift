@@ -136,8 +136,8 @@ final class AdaptiveOverrideTests: XCTestCase {
 
     func testClampedToAbsoluteLimits() {
         var config = enabledConfig
-        config.minScale = 0.2
-        let d = AODecisionEngine(config: config).decide(input([.exerciseEarly, .lowHRV], [.exerciseEarly: 0.6, .lowHRV: 0.6], glucose: glucose(150, at: t0)))
+        config.minScale = 0.02   // past the hard limit
+        let d = AODecisionEngine(config: config).decide(input([.exerciseEarly, .lowHRV], [.exerciseEarly: 0.2, .lowHRV: 0.2], glucose: glucose(150, at: t0)))
         guard case .apply(let scale, _) = d else { return XCTFail("Expected apply, got \(d)") }
         XCTAssertEqual(scale, AOConfig.absoluteMinScale, accuracy: 0.001)
     }
@@ -168,10 +168,13 @@ final class AdaptiveOverrideTests: XCTestCase {
     // MARK: Phone locked (Apple Health unreadable)
 
     func testHealthFreshnessWindow() {
-        XCTAssertFalse(AOHealthFreshness.isStale(readAt: t0, now: t0))
-        XCTAssertFalse(AOHealthFreshness.isStale(readAt: t0, now: m(60, from: t0)))
-        XCTAssertTrue(AOHealthFreshness.isStale(readAt: t0, now: m(61, from: t0)))
-        XCTAssertTrue(AOHealthFreshness.isStale(readAt: nil, now: t0))   // nothing read since the app started
+        XCTAssertFalse(AOHealthFreshness.isStale(readAt: t0, motionReadable: false, now: t0))
+        XCTAssertFalse(AOHealthFreshness.isStale(readAt: t0, motionReadable: false, now: m(60, from: t0)))
+        XCTAssertTrue(AOHealthFreshness.isStale(readAt: t0, motionReadable: false, now: m(61, from: t0)))
+        XCTAssertTrue(AOHealthFreshness.isStale(readAt: nil, motionReadable: false, now: t0))   // nothing read since the app started
+        // Live motion shows rides and runs, so everything keeps working however long the phone is locked.
+        XCTAssertFalse(AOHealthFreshness.isStale(readAt: t0, motionReadable: true, now: h(9)))
+        XCTAssertFalse(AOHealthFreshness.isStale(readAt: nil, motionReadable: true, now: t0))
     }
 
     func testStaleHealthBlocksIncreasesButKeepsReductions() {
@@ -184,7 +187,7 @@ final class AdaptiveOverrideTests: XCTestCase {
         up.currentOwnScale = 1.15
         guard case .apply(let eased, let reasons) = AODecisionEngine(config: c).decide(up) else { return XCTFail("Expected apply") }
         XCTAssertEqual(eased, 1.10, accuracy: 0.001)
-        XCTAssertTrue(reasons.contains("Increase paused: phone locked for over an hour"))
+        XCTAssertTrue(reasons.contains("Increase paused: no activity data while the phone is locked"))
 
         var down = input([.exerciseEarly], [.exerciseEarly: 0.8], glucose: glucose(150, at: t0))
         let unlocked = AODecisionEngine(config: enabledConfig).decide(down)
@@ -192,6 +195,33 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(AODecisionEngine(config: enabledConfig).decide(down), unlocked)
         guard case .apply(let scale, _) = unlocked else { return XCTFail("Expected apply") }
         XCTAssertEqual(scale, 0.8, accuracy: 0.001)
+    }
+
+    func testNightIncreasesStartOverButReductionsStay() {
+        var p = AOTimeOfDayProfile()
+        p.factors = [2: 1.25, 4: 0.9, 23: 1.1, 14: 1.2]
+        p.resetNightIncreases()
+        XCTAssertEqual(p.factors, [4: 0.9, 14: 1.2])
+    }
+
+    func testPhoneLockedOvernightAllowsModerateIncreasesOnly() {
+        XCTAssertNil(AOHealthFreshness.bigIncreaseBlocked(readAt: t0, now: m(60, from: t0)))
+        let why = AOHealthFreshness.bigIncreaseBlocked(readAt: t0, now: h(5))
+        XCTAssertNotNil(why)
+        XCTAssertNotNil(AOHealthFreshness.bigIncreaseBlocked(readAt: nil, now: t0))
+
+        var c = enabledConfig; c.maxScale = 2.0
+        func decide(_ mgdl: Double, trend: Double = 0) -> AODecision {
+            var i = input([], [:], glucose: glucose(mgdl, at: t0, trendPer5Min: trend))
+            i.extraFactors = [(reason: "Claude: x", factor: 1.8)]
+            i.bigIncreaseBlocked = why
+            return AODecisionEngine(config: c).decide(i)
+        }
+        guard case .apply(let scale, _) = decide(220) else { return XCTFail("Expected apply") }
+        XCTAssertEqual(scale, 1.2, accuracy: 0.001)
+        // The low protections are the same overnight.
+        XCTAssertEqual(decide(85), .noChange(reason: "No adjustment needed"))
+        XCTAssertEqual(decide(160, trend: -15), .noChange(reason: "No adjustment needed"))
     }
 
     func testTimeOfDayProfileStepsOnceADay() {
@@ -742,7 +772,7 @@ final class AdaptiveOverrideTests: XCTestCase {
         var c = AOConfig()
         c.learningStrength = .strong      // widens the learned patterns' top to 130%
         XCTAssertEqual(AOClaude.range(c), 0.8...1.2)
-        c.minScale = 0.2; c.maxScale = 2.0
+        c.minScale = 0.02; c.maxScale = 2.5   // past the hard limits
         XCTAssertEqual(AOClaude.range(c), AOConfig.absoluteMinScale...AOConfig.absoluteMaxScale)
     }
 

@@ -99,6 +99,8 @@ struct AOContext {
     /// Your usual bedtime, as time after the noon before waking (23:30 is 11.5 h); nil until
     /// there are enough nights. Worked out once a day when learning (see `usualBedtime`).
     var usualBedtime: TimeInterval? = nil
+    /// The phone's live motion log could be read, so rides and runs show up even with Health locked.
+    var motionReadable = false
 }
 
 // MARK: - Signals
@@ -506,13 +508,24 @@ struct AOMealDetector {
 
 /// iOS makes Apple Health unreadable some minutes after the phone locks. The layer then carries on
 /// with the last workouts, sleep and steps it read (they age normally), plus live motion, glucose
-/// and insulin, which stay readable. Reductions and every guard keep working for as long as
-/// that lasts; increases only for `increaseWindow` (an override lasted about that long before, too).
+/// and insulin, which stay readable. Everything keeps working, increases included, as long as
+/// live motion can be read (a ride would be seen). Without it, increases stop `increaseWindow`
+/// after the last Health read; reductions and every guard carry on.
 enum AOHealthFreshness {
     static let increaseWindow: TimeInterval = 60 * 60
 
     /// `readAt` is the last successful read; nil when there hasn't been one since the app started.
-    static func isStale(readAt: Date?, now: Date) -> Bool {
+    static func isStale(readAt: Date?, motionReadable: Bool, now: Date) -> Bool {
+        isOld(readAt: readAt, now: now) && !motionReadable
+    }
+
+    /// Why the total is held at 120%, or nil: with the phone locked this long you're probably asleep
+    /// or away from it, so increases still work but stay moderate.
+    static func bigIncreaseBlocked(readAt: Date?, now: Date) -> String? {
+        isOld(readAt: readAt, now: now) ? "phone locked for over an hour" : nil
+    }
+
+    private static func isOld(readAt: Date?, now: Date) -> Bool {
         guard let readAt else { return true }
         return now.timeIntervalSince(readAt) > increaseWindow
     }
@@ -679,7 +692,8 @@ struct AODecisionInput {
     var autosens: Double = 1.0
     var recentGlucose: [AOGlucosePoint]
     var siteFailureSuspected = false
-    /// Apple Health hasn't been readable for a while (see `AOHealthFreshness`): reductions only.
+    /// Neither Apple Health nor live motion can tell what you've been doing (see `AOHealthFreshness`):
+    /// reductions only.
     var healthDataStale = false
     var currentOwnScale: Double?
     var otherOverrideActive = false
@@ -787,7 +801,7 @@ struct AODecisionEngine {
         if input.healthDataStale && target > 1.0 {
             // A workout or other change may have been missed, so don't add insulin on old information.
             target = 1.0
-            reasons.append("Increase paused: phone locked for over an hour")
+            reasons.append("Increase paused: no activity data while the phone is locked")
         }
 
         if let why = input.bigIncreaseBlocked, target > AOClaude.bigIncrease {
@@ -1063,6 +1077,12 @@ struct AOTimeOfDayProfile: Codable, Equatable {
         highThreshold = strength.todHighThreshold
     }
 
+    /// Night hours whose increases were learned while they couldn't be applied (the layer stopped
+    /// with the phone locked), so they kept growing. They start over at 100%; reductions stay.
+    mutating func resetNightIncreases() {
+        for hour in [22, 23, 0, 1, 2, 3, 4, 5, 6, 7] where (factors[hour] ?? 1.0) > 1.0 { factors[hour] = nil }
+    }
+
     /// One step a day: "Learn now" more often than that would count the same week of readings twice.
     func isDue(now: Date) -> Bool { now.timeIntervalSince(updatedAt) >= 20 * 3600 }
 
@@ -1240,10 +1260,10 @@ enum AOClaude {
     - You never choose a dose, a bolus or a basal rate. Loop decides every dose, with its own \
     limits (maximum bolus, maximum basal, suspend threshold).
     - Your percentage is clamped to the allowed limits given below, and the app blocks any increase \
-    while glucose is low or falling, while a site problem is suspected, or while Apple Health has \
-    been unreadable for over an hour. Increases ramp by at most 5% per update; decreases apply at once.
-    - The total goes above 120% only when glucose is 140 or higher and insulin on board isn't far \
-    above usual.
+    while glucose is low or falling, while a site problem is suspected, or while there is no \
+    activity data. Increases ramp by at most 5% per update; decreases apply at once.
+    - The total goes above 120% only when glucose is 140 or higher, insulin on board isn't far \
+    above usual, and his phone hasn't been locked for over an hour (asleep, usually).
     - Below 50% is only for avoiding a low: at most 90 minutes in any 4 hours, and not while glucose \
     is 180 or higher unless it's falling fast. Otherwise the app holds it at 50%.
     - Reductions listed as applied separately are multiplied on top of your percentage afterwards. \
