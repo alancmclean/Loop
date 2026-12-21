@@ -13,6 +13,7 @@
 
 import XCTest
 import SwiftUI
+import UIKit
 import HealthKit
 @testable import Loop
 
@@ -49,9 +50,26 @@ final class HomeScreenshotTests: XCTestCase {
             let renderer = ImageRenderer(content: screen)
             renderer.scale = 3
             let image = try XCTUnwrap(renderer.uiImage, "Couldn't render \(scenario.name)")
-            let data = try XCTUnwrap(image.pngData())
+            let bits = image.cgImage.map { "\($0.bitsPerComponent) bits per component" } ?? "no bitmap"
+            let data = try XCTUnwrap(Self.png(image), "Couldn't encode \(scenario.name): \(image.size) at \(image.scale)x, \(bits)")
             try data.write(to: folder.appendingPathComponent("\(scenario.name).png"))
         }
+    }
+
+    /// PNG data for a rendered image. ImageRenderer sometimes hands back a bitmap the PNG encoder
+    /// rejects (seen in CI on 21 Dec 2026: "zlib error", "No IDATs written", nil data), so if the
+    /// direct encode fails, the image is redrawn into an ordinary opaque 8-bit sRGB bitmap and
+    /// encoded from that. The pixels are the same; only the storage format changes.
+    private static func png(_ image: UIImage) -> Data? {
+        if let data = image.pngData() { return data }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = true
+        format.preferredRange = .standard
+        let data = UIGraphicsImageRenderer(size: image.size, format: format).pngData { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+        return data.isEmpty ? nil : data
     }
 
     // MARK: - Sample data
