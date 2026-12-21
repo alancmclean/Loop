@@ -1223,6 +1223,9 @@ enum AOClaude {
         var deepReductionMinutes: Double = 0
         var stepsLast2h: Double?
         var lastNight: String?
+        /// Loop's own predicted glucose (mg/dL) from its latest run, which already counts insulin
+        /// on board and logged carbs. Empty when there isn't a fresh one.
+        var forecast: [AOGlucosePoint] = []
         var calendar: Calendar = .current
     }
 
@@ -1297,6 +1300,13 @@ enum AOClaude {
     after a correction). Move decisively when the picture is clear, and stay close to the current \
     percentage when it isn't.
 
+    Loop's own forecast, when given, already counts the insulin on board. If it shows glucose \
+    coming back into range or going below it within the next few hours, don't raise the \
+    percentage: that insulin is about to land, and adding more is how corrections turn into lows. \
+    If it stays well above range for hours despite usual insulin on board, that supports a \
+    modest increase. It is a rough guide (it can't see unlogged food or activity), so weigh it \
+    with the recent trend.
+
     The limits below are his settings. When they allow it, use the whole range: go low (or to the \
     very bottom, which pauses automatic insulin) when a low looks likely, and well above 100% for a \
     clear sustained high. A percentage near the bottom is a strong action — use it when it's \
@@ -1339,6 +1349,7 @@ enum AOClaude {
             hourStart = end
         }
         if !hourly.isEmpty { lines.append("CGM earlier, hourly low–high: " + hourly.joined(separator: ", ")) }
+        if let forecast = forecastLine(s.forecast, now: s.now, format: f) { lines.append(forecast) }
 
         let boluses = s.doses.filter { $0.isBolus && $0.start > s.now.addingTimeInterval(-6 * 3600) && $0.start <= s.now }
             .sorted { $0.start < $1.start }
@@ -1362,6 +1373,29 @@ enum AOClaude {
             lines.append("Applied separately on top of your percentage: " + s.otherAdjustments.joined(separator: "; ") + ".")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Loop's forecast at 30 min, 1, 2 and 3 h, and its lowest point over the next 3 h, or nil
+    /// when there's no forecast starting near now.
+    static func forecastLine(_ forecast: [AOGlucosePoint], now: Date, format: DateFormatter) -> String? {
+        let points = forecast.filter { $0.mgdl.isFinite }.sorted { $0.date < $1.date }
+        guard let first = points.first, abs(first.date.timeIntervalSince(now)) <= 15 * 60 else { return nil }
+        func nearest(_ minutes: Double) -> AOGlucosePoint? {
+            let t = now.addingTimeInterval(minutes * 60)
+            guard let p = points.min(by: { abs($0.date.timeIntervalSince(t)) < abs($1.date.timeIntervalSince(t)) }),
+                  abs(p.date.timeIntervalSince(t)) <= 10 * 60 else { return nil }
+            return p
+        }
+        let horizons: [(minutes: Double, label: String)] = [(30, "in 30 min"), (60, "1 h"), (120, "2 h"), (180, "3 h")]
+        let parts = horizons.compactMap { h in nearest(h.minutes).map { "\(h.label) \(Int($0.mgdl.rounded()))" } }
+        guard !parts.isEmpty else { return nil }
+        var line = "Loop's own forecast with the current percentage (counts insulin on board and logged carbs; mg/dL): "
+            + parts.joined(separator: ", ")
+        let ahead = points.filter { $0.date > now && $0.date <= now.addingTimeInterval(3 * 3600) }
+        if let lowest = ahead.min(by: { $0.mgdl < $1.mgdl }) {
+            line += "; lowest \(Int(lowest.mgdl.rounded())) at \(format.string(from: lowest.date))"
+        }
+        return line + "."
     }
 
     /// The scale and reason from Claude's reply, or nil if it isn't usable. The scale is clamped

@@ -800,6 +800,52 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertTrue(AOClaude.systemPrompt(nil).contains("You never choose a dose"))
     }
 
+    func testClaudePromptCarriesLoopsForecast() {
+        // Loop's forecast from now (16:00 UTC), every 5 min for 4 h: down from 200 to a low point
+        // of 95 at 18:00, then back up a little.
+        let now = h(10)
+        let forecast = (0...48).map { i -> AOGlucosePoint in
+            let minutes = Double(5 * i)
+            let value = minutes <= 120 ? 200 - 105 * minutes / 120 : 95 + (minutes - 120) / 4
+            return AOGlucosePoint(date: m(minutes, from: now), mgdl: value)
+        }
+        var s = AOClaude.Snapshot(now: now, glucose: [AOGlucosePoint(date: now, mgdl: 200)], doses: [], carbs: [],
+                                  insulinOnBoard: 4, typicalInsulinOnBoard: 2, isf: 45, basal: 0.85, target: 100...120,
+                                  range: 0.8...1.2, currentScale: 1.0, activeSignals: [], otherAdjustments: [],
+                                  dayForecast: nil, siteAgeHours: nil, siteFailureSuspected: false,
+                                  stepsLast2h: nil, lastNight: nil, forecast: forecast)
+        s.calendar = utc
+        let p = AOClaude.userPrompt(s)
+        // 30 min: 200 − 26.25 = 173.75 → 174; 1 h: 147.5 → 148 (rounds half up); 2 h: 95; 3 h: 95 + 15 = 110.
+        XCTAssertTrue(p.contains("Loop's own forecast with the current percentage"), p)
+        XCTAssertTrue(p.contains("in 30 min 174, 1 h 148, 2 h 95, 3 h 110; lowest 95 at 18:00."), p)
+
+        // The default instructions say what to do with it.
+        XCTAssertTrue(AOClaude.defaultInstructions.contains("Loop's own forecast"))
+        XCTAssertTrue(AOClaude.defaultInstructions.contains("don't raise the percentage"))
+    }
+
+    func testClaudePromptLeavesOutAMissingOrOldForecast() {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = utc.timeZone; f.dateFormat = "HH:mm"
+        let now = h(10)
+        // None at all.
+        XCTAssertNil(AOClaude.forecastLine([], now: now, format: f))
+        // One that started 40 minutes ago (Loop hasn't run since): not used.
+        let old = (0...36).map { AOGlucosePoint(date: m(Double(5 * $0 - 40), from: now), mgdl: 150) }
+        XCTAssertNil(AOClaude.forecastLine(old, now: now, format: f))
+        // A short one (only 40 minutes ahead) gives just the horizons it reaches.
+        let short = (0...8).map { AOGlucosePoint(date: m(Double(5 * $0), from: now), mgdl: 150 - Double($0)) }
+        XCTAssertEqual(AOClaude.forecastLine(short, now: now, format: f),
+                       "Loop's own forecast with the current percentage (counts insulin on board and logged carbs; mg/dL): in 30 min 144; lowest 142 at 16:40.")
+        // Not given: no forecast line in the prompt.
+        let s = AOClaude.Snapshot(now: now, glucose: [], doses: [], carbs: [], insulinOnBoard: 1, typicalInsulinOnBoard: nil,
+                                  isf: nil, basal: nil, target: nil, range: 0.8...1.2, currentScale: 1, activeSignals: [],
+                                  otherAdjustments: [], dayForecast: nil, siteAgeHours: nil, siteFailureSuspected: false,
+                                  stepsLast2h: nil, lastNight: nil)
+        XCTAssertFalse(AOClaude.userPrompt(s).contains("forecast"))
+    }
+
     func testInstructionsCanBeEditedButNotTheSafetyRules() throws {
         // Default when there's nothing of your own, or only whitespace.
         XCTAssertTrue(AOClaude.systemPrompt(nil).hasPrefix(AOClaude.defaultInstructions))

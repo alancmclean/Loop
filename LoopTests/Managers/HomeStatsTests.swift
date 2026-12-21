@@ -388,6 +388,19 @@ final class HomeStatsTests: XCTestCase {
         XCTAssertEqual(model.yDomain, 4...12)
     }
 
+    func testYLabelsDropTheDecimalOnWholeMmolValues() {
+        let model = HomeViewModel()
+        model.unit = .millimolesPerLiter
+        XCTAssertEqual(model.formatTick(8), "8")
+        XCTAssertEqual(model.formatTick(10.0), "10")
+        XCTAssertEqual(model.formatTick(5.5), "5.5")
+        // Readings elsewhere keep their decimal.
+        XCTAssertEqual(model.format(8), "8.0")
+
+        model.unit = .milligramsPerDeciliter
+        XCTAssertEqual(model.formatTick(150), "150")
+    }
+
     // MARK: - Zoom and scroll
 
     func testZoomKeepsTimeUnderFingers() {

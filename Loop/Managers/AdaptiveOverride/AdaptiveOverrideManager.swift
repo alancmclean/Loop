@@ -871,6 +871,7 @@ final class AdaptiveOverrideManager {
             }
         }
         let carbs = (try? await historyCarbs(start: now.addingTimeInterval(-6 * 3600), end: now)) ?? []
+        let forecast = await loopForecast(now: now)
         let snapshot = AOClaude.Snapshot(
             now: now, glucose: glucose, doses: doses, carbs: carbs,
             insulinOnBoard: AOInsulinModel.onBoard(doses.filter { $0.start <= now }, at: now),
@@ -881,7 +882,7 @@ final class AdaptiveOverrideManager {
             siteAgeHours: context.siteChanges.last(where: { $0.date <= now }).map { now.timeIntervalSince($0.date) / 3600 },
             siteFailureSuspected: siteFailure, deepReductionMinutes: deepReductionMinutes,
             stepsLast2h: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now),
-            lastNight: lastNight, calendar: rules.calendar)
+            lastNight: lastNight, forecast: forecast, calendar: rules.calendar)
 
         let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot),
                                     instructions: config.claudeInstructions, key: key)
@@ -899,6 +900,20 @@ final class AdaptiveOverrideManager {
         save(fresh as AOClaude.Answer?, .claudeAnswer)
         save(nil as String?, .claudeError)
         return fresh
+    }
+
+    /// Loop's latest predicted glucose, in mg/dL, if it starts near now (nothing otherwise).
+    private func loopForecast(now: Date) async -> [AOGlucosePoint] {
+        let predicted: [AOGlucosePoint] = await withCheckedContinuation { continuation in
+            loopManager.getLoopState { _, state in
+                let points = (state.predictedGlucose ?? []).map {
+                    AOGlucosePoint(date: $0.startDate, mgdl: $0.quantity.doubleValue(for: .milligramsPerDeciliter))
+                }
+                continuation.resume(returning: points)
+            }
+        }
+        guard let first = predicted.first, abs(first.date.timeIntervalSince(now)) <= 15 * 60 else { return [] }
+        return predicted
     }
 
     private func askClaude(model: String, prompt: String, instructions: String?, key: String) async -> (text: String?, error: String?) {

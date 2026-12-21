@@ -217,6 +217,15 @@ final class HomeViewModel: ObservableObject {
         return String(format: "%.1f", value)
     }
 
+    /// A chart y label: whole numbers without a decimal ("8", not "8.0", in mmol/L), so the
+    /// labels read as quiet reference marks. Values that aren't whole keep one decimal.
+    func formatTick(_ value: Double) -> String {
+        if unit != .milligramsPerDeciliter, abs(value - value.rounded()) < 0.05 {
+            return String(Int(value.rounded()))
+        }
+        return format(value)
+    }
+
     private static let unitsFormatter: NumberFormatter = {
         let f = NumberFormatter()
         f.numberStyle = .decimal
@@ -1295,7 +1304,7 @@ struct HomeGlucoseChartView: View {
                         .foregroundStyle(Color.clear)
                         .lineStyle(StrokeStyle(lineWidth: 0))
                         .annotation(position: .top, alignment: .leading, spacing: 1) {
-                            Text(model.format(value))
+                            Text(model.formatTick(value))
                                 .homeStyle(.caption)
                                 .foregroundColor(HomeTheme.muted)
                                 .padding(.horizontal, Self.labelChipPadding)
