@@ -4,6 +4,7 @@
 //
 
 import XCTest
+import HealthKit
 @testable import Loop
 
 final class AdaptiveOverrideTests: XCTestCase {
@@ -1290,5 +1291,47 @@ final class DosingStrengthTests: XCTestCase {
         XCTAssertEqual(s.lastStepDown, now)
         XCTAssertEqual(s.changes.first?.from, 3)
         XCTAssertEqual(s.changes.first?.to, 2)
+    }
+
+    // MARK: - Updates can't freeze
+
+    func testTimeLimitReturnsTheWorkWhenItFinishes() async {
+        let value = await AOTimeLimit.run(seconds: 5, fallback: -1) { () async -> Int in 42 }
+        XCTAssertEqual(value, 42)
+    }
+
+    func testTimeLimitGoesOnWhenACallbackNeverComes() async {
+        // Like a system query whose completion handler is never called.
+        let started = Date()
+        let value = await AOTimeLimit.run(seconds: 0.2, fallback: -1) { () async -> Int in
+            await withCheckedContinuation { (_: CheckedContinuation<Int, Never>) in }
+        }
+        XCTAssertEqual(value, -1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+    }
+
+    func testTimeLimitThrowingPassesErrorsAndTimesOut() async {
+        struct Boom: Error {}
+        do {
+            _ = try await AOTimeLimit.run(seconds: 5) { () async throws -> Int in throw Boom() }
+            XCTFail("should throw")
+        } catch {
+            XCTAssertTrue(error is Boom)
+        }
+        do {
+            _ = try await AOTimeLimit.run(seconds: 0.2) { () async throws -> Int in
+                await withCheckedContinuation { (_: CheckedContinuation<Int, Never>) in }
+            }
+            XCTFail("should time out")
+        } catch {
+            XCTAssertTrue(error is AOTimeLimit.TimedOut)
+        }
+        let ok = try? await AOTimeLimit.run(seconds: 5) { () async throws -> String in "fine" }
+        XCTAssertEqual(ok, "fine")
+    }
+
+    func testUpdateFailuresSayWhatHappened() {
+        XCTAssertEqual(AdaptiveOverrideManager.describeError(AOTimeLimit.TimedOut()), "it took too long")
+        XCTAssertEqual(AdaptiveOverrideManager.describeError(HKError(.errorDatabaseInaccessible)), "Apple Health is locked")
     }
 }

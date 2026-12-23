@@ -81,7 +81,15 @@ final class AdaptiveOverrideManager {
     /// Lowered target range after a food purchase. Never set together with a floor.
     private var desiredLoweredTarget: ClosedRange<Double>?
     private var observerQueries: [HKObserverQuery] = []
-    private var isRunning = false
+    /// When the update in progress started, nil when none is. One that has run longer than
+    /// `stuckAfter` is taken to be stuck (some read never answered): a new update may start, and
+    /// the stuck one is no longer allowed to apply anything (`generation` has moved on).
+    private var runningSince: Date?
+    private var generation = 0
+    private let stuckAfter: TimeInterval = 4 * 60
+    /// Daily learning reads 30 days of Health and can outlast the update that started it; this
+    /// keeps a second one from starting while the first is still going.
+    private var relearnStartedAt: Date?
     private var lastHealthReadings: HealthReadings?
     private var physiologyCache: (fetchedAt: Date, hrv: [AOMetricSample], rhr: [AOMetricSample], temp: [AOMetricSample])?
 
@@ -413,18 +421,32 @@ final class AdaptiveOverrideManager {
 
     // MARK: - Real-time update
 
-    func update(now: Date = Date()) async {
-        guard !isRunning else { return }
-        isRunning = true
-        defer { isRunning = false }
+    /// Runs one update. Returns false if it didn't run because another update is in progress.
+    @discardableResult
+    func update(now: Date = Date()) async -> Bool {
+        if let since = runningSince {
+            guard Date().timeIntervalSince(since) >= stuckAfter else { return false }
+            log.error("Previous update stuck since %{public}@; starting a new one", String(describing: since))
+        }
+        generation += 1
+        let myGeneration = generation
+        runningSince = Date()
+        defer { if generation == myGeneration { runningSince = nil } }
+        // Which step the update is on, so a failure can say what it was doing.
+        var step = "starting"
 
-        await generateScheduledReportIfDue(now: now)
-        await DosingStrengthAutoTune.runIfDue(now: now) { [weak self] start, end in
-            try await self?.historyGlucose(start: start, end: end) ?? []
+        await AOTimeLimit.run(seconds: 60, fallback: ()) { [weak self] () async -> Void in
+            guard let self else { return }
+            await self.generateScheduledReportIfDue(now: now)
+        }
+        await AOTimeLimit.run(seconds: 60, fallback: ()) { [weak self] () async -> Void in
+            await DosingStrengthAutoTune.runIfDue(now: now) { [weak self] start, end in
+                try await self?.historyGlucose(start: start, end: end) ?? []
+            }
         }
 
+        let config = self.config
         do {
-            let config = self.config
             if !defaults.bool(forKey: Key.nightIncreasesReset.full) {
                 // Once: before increases also apply overnight (see `resetNightIncreases`).
                 var profile = timeOfDayProfile
@@ -433,19 +455,37 @@ final class AdaptiveOverrideManager {
                 defaults.set(true, forKey: Key.nightIncreasesReset.full)
             }
             if config.enabled && now.timeIntervalSince(learnedFactors.learnedAt) > relearnInterval {
-                do {
-                    try await relearn(now: now)
-                } catch let error where Self.isHealthLocked(error) {
-                    // Learning needs the full history: it waits until the phone is unlocked. Dosing guards don't.
-                    log.default("Learning postponed: Apple Health is locked")
+                // Daily learning is optional for this update: if it fails or is slow, the patterns
+                // learned before are used and it's tried again next time.
+                step = "learning"
+                var outcome: Result<Void, Error> = .success(())
+                if relearnStartedAt.map({ now.timeIntervalSince($0) >= 30 * 60 }) ?? true {
+                    relearnStartedAt = now
+                    outcome = await AOTimeLimit.run(seconds: 120, fallback: .failure(AOTimeLimit.TimedOut())) { [weak self] () async -> Result<Void, Error> in
+                        guard let self else { return .success(()) }
+                        defer { self.relearnStartedAt = nil }
+                        do { try await self.relearn(now: now); return .success(()) } catch { return .failure(error) }
+                    }
+                }
+                if case .failure(let error) = outcome {
+                    // Learning needs the full history: when Health is locked it waits until the phone is unlocked.
+                    log.default("Learning postponed: %{public}@", Self.describeError(error))
                 }
             }
 
             let dayAgo = now.addingTimeInterval(-24 * 3600)
-            async let glucoseTask = glucoseStore.getGlucoseSamples(start: dayAgo.addingTimeInterval(-3600), end: now)
-            async let dosesTask = doseStore.getDoses(start: dayAgo.addingTimeInterval(-4 * 3600), end: now)
-            async let contextTask = fetchLiveContext(start: dayAgo.addingTimeInterval(-rules.exerciseLateWindow), now: now)
-            let (glucoseSamples, rawDoses, live) = try await (glucoseTask, dosesTask, contextTask)
+            // Glucose and insulin are essential: without them the update stops (and says why).
+            step = "reading glucose"
+            let glucoseSamples: [StoredGlucoseSample] = try await AOTimeLimit.run(seconds: 30) { [glucoseStore] () async throws -> [StoredGlucoseSample] in
+                try await glucoseStore.getGlucoseSamples(start: dayAgo.addingTimeInterval(-3600), end: now)
+            }
+            step = "reading insulin"
+            let rawDoses: [DoseEntry] = try await AOTimeLimit.run(seconds: 30) { [doseStore] () async throws -> [DoseEntry] in
+                try await doseStore.getDoses(start: dayAgo.addingTimeInterval(-4 * 3600), end: now)
+            }
+            step = "reading activity"
+            let live = await fetchLiveContext(start: dayAgo.addingTimeInterval(-rules.exerciseLateWindow), now: now)
+            step = "working out the adjustment"
             let baseContext = live.context
             let healthStale = AOHealthFreshness.isStale(readAt: live.healthReadAt, motionReadable: baseContext.motionReadable, now: now)
 
@@ -572,7 +612,9 @@ final class AdaptiveOverrideManager {
             }
 
             // Automatic-bolus damping around activity (read by LoopDataManager for both algorithms).
-            if config.enabled && config.dampAutomaticBolusesAroundActivity {
+            if generation != myGeneration {
+                // A newer update has taken over and keeps this up to date.
+            } else if config.enabled && config.dampAutomaticBolusesAroundActivity {
                 let g = AOActivityGuard.factor(now: now, workouts: context.workouts, prepActive: prep,
                                                postFactor: config.postActivityBolusFactor, postWindow: config.postActivityWindow)
                 AOActivityGuard.shared.set(factor: g.0, reason: g.1, at: now)
@@ -608,6 +650,7 @@ final class AdaptiveOverrideManager {
                 // Not asked when there's no way to tell what he's been doing.
                 var answer: AOClaude.Answer?
                 if !healthStale {
+                    step = "asking Claude"
                     answer = await claudeAnswer(now: now, glucose: glucose, doses: doses, context: context, detected: Set(activeAll.keys).union(active),
                                                 otherAdjustments: others, dayForecast: dayForecast, siteFailure: siteFailure,
                                                 currentScale: ownActive?.settings.insulinNeedsScaleFactor ?? 1.0,
@@ -661,6 +704,12 @@ final class AdaptiveOverrideManager {
             log.default("Signals %{public}@ autosens %{public}@ -> %{public}@",
                         String(describing: active.map(\.id).sorted()), String(describing: autosens), String(describing: decision))
 
+            // A newer update took over while this one was slow: it must not apply anything.
+            guard generation == myGeneration else {
+                log.error("Update finished after a newer one started; nothing applied")
+                return true
+            }
+            step = "applying the adjustment"
             let applied = await act(on: decision, mode: config.mode, ownActive: ownActive, now: now)
 
             // At or below 25% of normal insulin needs, also stop automatic boluses: the closest
@@ -681,8 +730,25 @@ final class AdaptiveOverrideManager {
                               dayForecast: dayForecast,
                               claude: claudeLine)
         } catch {
-            log.error("Adaptive override update failed: %{public}@", String(describing: error))
+            log.error("Adaptive override update failed while %{public}@: %{public}@", step, String(describing: error))
+            guard generation == myGeneration else { return true }
+            let why = "Couldn't finish the update while \(step): \(Self.describeError(error))."
+            var s = status
+            s.updatedAt = now
+            s.lastDecision = why
+            if config.enabled && config.useClaude {
+                s.claude = why + " Claude wasn't asked; Loop is easing back to your normal settings."
+            }
+            status = s
         }
+        return true
+    }
+
+    /// A short, readable reason for a failure.
+    static func describeError(_ error: Error) -> String {
+        if isHealthLocked(error) { return "Apple Health is locked" }
+        if error is AOTimeLimit.TimedOut { return "it took too long" }
+        return error.localizedDescription
     }
 
     /// Returns the scale our override is at after acting (nil if none).
@@ -940,8 +1006,14 @@ final class AdaptiveOverrideManager {
     /// Asks Claude right away (settings screen "Test" button); returns what the status shows.
     func testClaude() async -> String {
         save(nil as AOClaude.Answer?, .claudeAnswer)
-        await update()
-        return status.claude ?? (config.enabled ? "Claude is off." : "Adaptive adjustments are off.")
+        guard await update() else {
+            return "An update is already running. Try again in a minute."
+        }
+        if let line = status.claude { return line }
+        let c = config
+        if !c.enabled { return "Adaptive adjustments are off." }
+        if !c.useClaude { return "Claude is off." }
+        return "Claude wasn't asked, and no reason was recorded."
     }
 
     // MARK: - Learning (daily) and weekly analysis
@@ -1109,33 +1181,60 @@ final class AdaptiveOverrideManager {
     /// Everything read fresh; throws while the phone is locked (learning must not run on partial history).
     private func fetchContext(start: Date, end: Date, now: Date, physiologyDays: Double) async throws -> AOContext {
         let health = try await readHealth(start: start, end: end, now: now, physiologyDays: physiologyDays)
-        return try await makeContext(health: health, start: start, end: end, now: now)
+        return await makeContext(health: health, start: start, end: end, now: now)
     }
 
     /// For the 5-minute update: with the phone locked, uses what was last read from Health, so the
     /// low protections, ride detection and reductions don't stop. Only called from `update`.
-    private func fetchLiveContext(start: Date, now: Date) async throws -> (context: AOContext, healthReadAt: Date?) {
+    /// Activity for the live update. Never fails: if Apple Health can't be read (locked, slow, or
+    /// any other error), the last readings are used, `healthReadAt` stays old, and the usual
+    /// stale-data rule applies (no increases unless the motion log can be read).
+    private func fetchLiveContext(start: Date, now: Date) async -> (context: AOContext, healthReadAt: Date?) {
         var health: HealthReadings
-        do {
-            health = try await readHealth(start: start, end: now, now: now, physiologyDays: 32)
-            lastHealthReadings = health
-        } catch let error where Self.isHealthLocked(error) {
+        let read: Result<HealthReadings, Error> = await AOTimeLimit.run(seconds: 45, fallback: .failure(AOTimeLimit.TimedOut())) { [weak self] () async -> Result<HealthReadings, Error> in
+            guard let self else { return .failure(AOTimeLimit.TimedOut()) }
+            do { return .success(try await self.readHealth(start: start, end: now, now: now, physiologyDays: 32)) } catch { return .failure(error) }
+        }
+        switch read {
+        case .success(let readings):
+            health = readings
+            lastHealthReadings = readings
+        case .failure(let error):
+            if !Self.isHealthLocked(error) { log.error("Apple Health read failed: %{public}@", Self.describeError(error)) }
             health = lastHealthReadings ?? HealthReadings()
             // Steps since then from the phone itself; otherwise hours of walking would look like sleep.
-            health.steps += await pedometerHourlySteps(from: health.readAt ?? start, to: now)
+            let since = health.readAt ?? start
+            let phoneSteps: [AOMetricSample] = await AOTimeLimit.run(seconds: 20, fallback: []) { [weak self] () async -> [AOMetricSample] in
+                guard let self else { return [] }
+                return await self.pedometerHourlySteps(from: since, to: now)
+            }
+            health.steps += phoneSteps
         }
-        return (try await makeContext(health: health, start: start, end: now, now: now), health.readAt)
+        return (await makeContext(health: health, start: start, end: now, now: now), health.readAt)
     }
 
-    private func makeContext(health: HealthReadings, start: Date, end: Date, now: Date) async throws -> AOContext {
-        let p = try await fetchPumpSiteChanges(since: start.addingTimeInterval(-10 * 24 * 3600))
+    private func makeContext(health: HealthReadings, start: Date, end: Date, now: Date) async -> AOContext {
+        // Site changes only feed the site signals: if the pump history can't be read, carry on without them.
+        let p: [Date] = await AOTimeLimit.run(seconds: 20, fallback: []) { [weak self] () async -> [Date] in
+            guard let self else { return [] }
+            do { return try await self.fetchPumpSiteChanges(since: start.addingTimeInterval(-10 * 24 * 3600)) } catch {
+                self.log.error("Pump site changes unavailable: %{public}@", String(describing: error))
+                return []
+            }
+        }
         // Motion log covers the last 7 days at most; recent hours are what matter for live detection.
         let motionStart = max(start, now.addingTimeInterval(-13 * 3600))
-        let motionSamples: [AOMotionSample] = config.useMotionDetection ? await motion.samples(from: motionStart, to: end) : []
+        let motionSamples: [AOMotionSample] = config.useMotionDetection
+            ? await AOTimeLimit.run(seconds: 20, fallback: []) { [motion] () async -> [AOMotionSample] in await motion.samples(from: motionStart, to: end) }
+            : []
         let liveSessions = AOMotionWorkoutDetector().sessions(from: motionSamples, now: end)
         var steps = health.steps
         // Live top-up: Health's step totals lag; the pedometer knows the last 2 h now.
-        if let live = await pedometerSteps(from: end.addingTimeInterval(-2 * 3600), to: end) {
+        let pedometerLive: Double? = await AOTimeLimit.run(seconds: 20, fallback: nil) { [weak self] () async -> Double? in
+            guard let self else { return nil }
+            return await self.pedometerSteps(from: end.addingTimeInterval(-2 * 3600), to: end)
+        }
+        if let live = pedometerLive {
             let inHealth = AOSignalRules.steps(in: steps, before: end)
             if live > inHealth { steps.append(AOMetricSample(date: end.addingTimeInterval(-60), value: live - inHealth)) }
         }
@@ -1385,4 +1484,49 @@ enum AOClaudeKeychain {
     }
 
     static var hasKey: Bool { !(apiKey ?? "").isEmpty }
+}
+
+
+// MARK: - Time limits
+
+/// Waits for `work` for at most `seconds`, then goes on with `fallback`. Unlike a task group,
+/// this doesn't wait for work that never finishes (a system callback that never comes): that
+/// work is left running in the background and its result, if it ever arrives, is dropped.
+enum AOTimeLimit {
+    struct TimedOut: Error, LocalizedError {
+        var errorDescription: String? { "it took too long" }
+    }
+
+    private final class Once {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+
+    static func run<T>(seconds: TimeInterval, fallback: T, _ work: @escaping () async -> T) async -> T {
+        await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
+            let once = Once()
+            Task {
+                let value = await work()
+                if once.claim() { continuation.resume(returning: value) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if once.claim() { continuation.resume(returning: fallback) }
+            }
+        }
+    }
+
+    /// Throwing version: the work's own error, or `TimedOut`.
+    static func run<T>(seconds: TimeInterval, _ work: @escaping () async throws -> T) async throws -> T {
+        let result: Result<T, Error> = await run(seconds: seconds, fallback: .failure(TimedOut())) { () async -> Result<T, Error> in
+            do { return .success(try await work()) } catch { return .failure(error) }
+        }
+        return try result.get()
+    }
 }
