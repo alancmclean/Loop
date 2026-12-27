@@ -409,19 +409,23 @@ final class StatusTableViewController: LoopChartsTableViewController {
                                           background: HomeTheme.inkUI, foreground: HomeTheme.groundUI) { [weak self] in
         self?.presentBolusScreen()
     }
-    private lazy var presetsCircle: UIButton = {
-        let button = makeCircle(systemImage: "slider.horizontal.3", label: NSLocalizedString("Presets", comment: "Home action button: presets menu"), action: nil)
+    /// Opens the Claude chat (questions, plans, its 5-minute decisions).
+    private lazy var claudeCircle = makeCircle(systemImage: "sparkles", label: NSLocalizedString("Claude", comment: "Home action button: Claude chat")) { [weak self] in
+        self?.presentClaude()
+    }
+    /// One overflow button for the rest: presets and settings.
+    private lazy var moreCircle: UIButton = {
+        let button = makeCircle(systemImage: "ellipsis", label: NSLocalizedString("More", comment: "Home action button: presets and settings menu"), action: nil)
         button.showsMenuAsPrimaryAction = true
         return button
     }()
-    private lazy var settingsCircle = makeCircle(systemImage: "gearshape.fill", label: NSLocalizedString("Settings", comment: "The label of the settings button")) { [weak self] in
-        self?.presentSettings()
-    }
+    /// Kept while the app runs, so reopening the chat is instant.
+    private var claudeChatModel: ClaudeChatModel?
 
     private lazy var actionBar: UIStackView = {
         let primary = UIStackView(arrangedSubviews: [carbsPill, bolusPill])
         primary.spacing = 8
-        let secondary = UIStackView(arrangedSubviews: [presetsCircle, settingsCircle])
+        let secondary = UIStackView(arrangedSubviews: [claudeCircle, moreCircle])
         secondary.spacing = 10
         primary.setContentHuggingPriority(.required, for: .horizontal)
         secondary.setContentHuggingPriority(.required, for: .horizontal)
@@ -526,7 +530,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let workoutSelected = workoutMode == true && workoutModeAllowed
         updateToggleItem(workoutItem, image: UIImage.workoutImage(selected: workoutSelected), selected: workoutSelected, isEnabled: workoutModeAllowed)
 
-        presetsCircle.menu = UIMenu(title: NSLocalizedString("Presets", comment: "Home presets menu title"), children: [
+        let presets = UIMenu(title: NSLocalizedString("Presets", comment: "Home presets menu title"), options: .displayInline, children: [
             UIAction(title: NSLocalizedString("Pre-Meal Targets", comment: "The label of the pre-meal mode toggle button"),
                      image: UIImage(systemName: "fork.knife"),
                      attributes: preMealModeAllowed ? [] : .disabled,
@@ -540,7 +544,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 self?.presentCustomPresets(confirm: false)
             }
         ])
-        // Same look as the settings button whether or not a preset is on (the menu shows which).
+        let settings = UIAction(title: NSLocalizedString("Settings", comment: "The label of the settings button"),
+                                image: UIImage(systemName: "gearshape")) { [weak self] _ in
+            self?.presentSettings()
+        }
+        moreCircle.menu = UIMenu(children: [presets, settings])
+        // Same look whether or not a preset is on (the menu shows which).
     }
 
     private func updateToggleItem(_ item: UIBarButtonItem, image: UIImage?, selected: Bool, isEnabled: Bool) {
@@ -1930,6 +1939,17 @@ final class StatusTableViewController: LoopChartsTableViewController {
         controller.navigationItem.largeTitleDisplayMode = .never
         controller.view.backgroundColor = HomeTheme.groundUI
         navigationController?.pushViewController(controller, animated: true)
+    }
+
+    private func presentClaude() {
+        guard let manager = AdaptiveOverrideManager.shared else { return }
+        let model = claudeChatModel ?? ClaudeChatModel(manager: manager)
+        claudeChatModel = model
+        let host = UIHostingController(rootView: ClaudeChatView(model: model, onClose: { [weak self] in
+            self?.dismiss(animated: true)
+        }))
+        host.modalPresentationStyle = .pageSheet
+        present(host, animated: true)
     }
 
     private func presentSettings() {
