@@ -1335,6 +1335,11 @@ final class DosingStrengthTests: XCTestCase {
         XCTAssertEqual(AdaptiveOverrideManager.describeError(HKError(.errorDatabaseInaccessible)), "Apple Health is locked")
     }
 
+}
+
+/// The Claude chat tests use AdaptiveOverrideTests' clock and calendar helpers.
+extension AdaptiveOverrideTests {
+
     // MARK: - Claude chat
 
     func testMemoryNotesAreCheckedBeforeSaving() throws {
