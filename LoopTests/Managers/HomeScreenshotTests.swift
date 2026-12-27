@@ -189,8 +189,8 @@ private struct HomeScreenshotScreen: View {
             pill("Carbs", fill: Color(uiColor: HomeTheme.carbsUI), text: .white)
             pill("Bolus", fill: HomeTheme.ink, text: HomeTheme.ground)
             Spacer()
-            circle("slider.horizontal.3")
-            circle("gearshape.fill")
+            circle("sparkles")
+            circle("ellipsis")
         }
         .frame(height: 50)
     }

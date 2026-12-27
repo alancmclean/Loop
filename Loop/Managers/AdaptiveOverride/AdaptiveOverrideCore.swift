@@ -1226,6 +1226,8 @@ enum AOClaude {
         /// Loop's own predicted glucose (mg/dL) from its latest run, which already counts insulin
         /// on board and logged carbs. Empty when there isn't a fresh one.
         var forecast: [AOGlucosePoint] = []
+        /// His memory notes and upcoming plans from the Claude chat.
+        var notes: [String] = []
         var calendar: Calendar = .current
     }
 
@@ -1369,6 +1371,9 @@ enum AOClaude {
         }
         lines.append("Detected now: " + (s.activeSignals.isEmpty ? "nothing in particular" : s.activeSignals.joined(separator: "; ")) + ".")
         if let forecast = s.dayForecast { lines.append("Day forecast: \(forecast).") }
+        if !s.notes.isEmpty {
+            lines.append("His notes and plans, from his chat with Claude (context; the rules still apply):\n" + s.notes.map { "- " + $0 }.joined(separator: "\n"))
+        }
         if !s.otherAdjustments.isEmpty {
             lines.append("Applied separately on top of your percentage: " + s.otherAdjustments.joined(separator: "; ") + ".")
         }

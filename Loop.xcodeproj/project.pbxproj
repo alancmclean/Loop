@@ -78,6 +78,8 @@
 		E70D741F7DA314C532DBCBF4 /* AdaptiveOverrideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */; };
 		A1C0DE0412F000001000B658 /* FoodPurchasesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0422F000001000B658 /* FoodPurchasesView.swift */; };
 		A1C0DE0612F000001000B658 /* ClaudeInstructionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0622F000001000B658 /* ClaudeInstructionsView.swift */; };
+		A1C0DE0712F000001000B658 /* AOAssistant.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0722F000001000B658 /* AOAssistant.swift */; };
+		A1C0DE0812F000001000B658 /* ClaudeChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0822F000001000B658 /* ClaudeChatView.swift */; };
 		1DDE274024AEA4F200796622 /* NotificationsCriticalAlertPermissionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DA46B5F2492E2E300D71A63 /* NotificationsCriticalAlertPermissionsView.swift */; };
 		1DFE9E172447B6270082C280 /* UserNotificationAlertSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DFE9E162447B6270082C280 /* UserNotificationAlertSchedulerTests.swift */; };
 		3ED3198A2EB659E600820BCF /* GlucoseLiveActivityConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ED319882EB659E600820BCF /* GlucoseLiveActivityConfiguration.swift */; };
@@ -839,6 +841,8 @@
 		4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverrideView.swift; sourceTree = "<group>"; };
 		A1C0DE0422F000001000B658 /* FoodPurchasesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodPurchasesView.swift; sourceTree = "<group>"; };
 		A1C0DE0622F000001000B658 /* ClaudeInstructionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeInstructionsView.swift; sourceTree = "<group>"; };
+		A1C0DE0722F000001000B658 /* AOAssistant.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOAssistant.swift; sourceTree = "<group>"; };
+		A1C0DE0822F000001000B658 /* ClaudeChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeChatView.swift; sourceTree = "<group>"; };
 		1DFE9E162447B6270082C280 /* UserNotificationAlertSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserNotificationAlertSchedulerTests.swift; sourceTree = "<group>"; };
 		3ED319862EB659E600820BCF /* BasalViewActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BasalViewActivity.swift; sourceTree = "<group>"; };
 		3ED319872EB659E600820BCF /* ChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartView.swift; sourceTree = "<group>"; };
@@ -2054,6 +2058,7 @@
 				4BDD9DE0F16B14C9B0908389 /* AdaptiveOverrideView.swift */,
 				A1C0DE0422F000001000B658 /* FoodPurchasesView.swift */,
 				A1C0DE0622F000001000B658 /* ClaudeInstructionsView.swift */,
+				A1C0DE0822F000001000B658 /* ClaudeChatView.swift */,
 				DDC389FB2A2BC6670066E2E8 /* SettingsView+algorithmExperimentsSection.swift */,
 				C1DE5D22251BFC4D00439E49 /* SimpleBolusView.swift */,
 				43F64DD81D9C92C900D24DC6 /* TitleSubtitleTableViewCell.swift */,
@@ -2093,6 +2098,7 @@
 				AE7321D7F36CB5DA8DD9801B /* AdaptiveOverrideCore.swift */,
 				43C094491CACCC73001F6403 /* NotificationManager.swift */,
 				A1C0DE0322F000001000B658 /* FoodPurchases.swift */,
+				A1C0DE0722F000001000B658 /* AOAssistant.swift */,
 				A97F250725E056D500F0EE19 /* OnboardingManager.swift */,
 				432E73CA1D24B3D6009AD15D /* RemoteDataServicesManager.swift */,
 				B4D904402AA8989100CBD826 /* StatefulPluginManager.swift */,
@@ -3616,6 +3622,8 @@
 				E70D741F7DA314C532DBCBF4 /* AdaptiveOverrideView.swift in Sources */,
 				A1C0DE0412F000001000B658 /* FoodPurchasesView.swift in Sources */,
 				A1C0DE0612F000001000B658 /* ClaudeInstructionsView.swift in Sources */,
+				A1C0DE0712F000001000B658 /* AOAssistant.swift in Sources */,
+				A1C0DE0812F000001000B658 /* ClaudeChatView.swift in Sources */,
 				A9B607B0247F000F00792BE4 /* UserNotifications+Loop.swift in Sources */,
 				84AB0A833008A62400A13446 /* SceneDelegate.swift in Sources */,
 				43F89CA322BDFBBD006BB54E /* UIActivityIndicatorView.swift in Sources */,

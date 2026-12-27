@@ -1334,4 +1334,223 @@ final class DosingStrengthTests: XCTestCase {
         XCTAssertEqual(AdaptiveOverrideManager.describeError(AOTimeLimit.TimedOut()), "it took too long")
         XCTAssertEqual(AdaptiveOverrideManager.describeError(HKError(.errorDatabaseInaccessible)), "Apple Health is locked")
     }
+
+    // MARK: - Claude chat
+
+    func testMemoryNotesAreCheckedBeforeSaving() throws {
+        let one = try AOMemoryNote.adding("  Rides to work Tue and Thu \n", to: [], now: t0).get()
+        XCTAssertEqual(one.map(\.text), ["Rides to work Tue and Thu"])
+        XCTAssertTrue(one[0].id.hasPrefix("m"))
+        XCTAssertThrowsError(try AOMemoryNote.adding("   ", to: one, now: t0).get())
+        XCTAssertThrowsError(try AOMemoryNote.adding("rides to work tue and thu", to: one, now: t0).get())   // duplicate
+        XCTAssertThrowsError(try AOMemoryNote.adding(String(repeating: "x", count: 301), to: one, now: t0).get())
+        let full = (0..<AOMemoryNote.maxCount).map { AOMemoryNote(id: "m\($0)", text: "note \($0)", date: t0) }
+        XCTAssertThrowsError(try AOMemoryNote.adding("one more", to: full, now: t0).get())
+    }
+
+    func testPlansReplaceOverlapsAndEnd() {
+        let a = AOAssistantPlan(id: "a", scale: 0.8, start: h(2), end: h(4), reason: "ride")
+        let b = AOAssistantPlan(id: "b", scale: 1.1, start: h(5), end: h(6), reason: "")
+        var plans = AOAssistantPlan.adding(a, to: [], now: t0)
+        plans = AOAssistantPlan.adding(b, to: plans, now: t0)
+        XCTAssertEqual(plans.map(\.id), ["a", "b"])
+        // Overlaps a: replaces it; b stays.
+        let c = AOAssistantPlan(id: "c", scale: 0.7, start: h(3), end: h(5), reason: "")
+        plans = AOAssistantPlan.adding(c, to: plans, now: t0)
+        XCTAssertEqual(plans.map(\.id), ["c", "b"])
+        XCTAssertNil(AOAssistantPlan.active(plans, at: h(2)))
+        XCTAssertEqual(AOAssistantPlan.active(plans, at: h(3))?.id, "c")
+        XCTAssertEqual(AOAssistantPlan.active(plans, at: h(5))?.id, "b")   // c ends as b starts
+        XCTAssertNil(AOAssistantPlan.active(plans, at: h(6)))
+        // Ended plans are dropped when a new one is added.
+        let d = AOAssistantPlan(id: "d", scale: 0.9, start: h(10), end: h(11), reason: "")
+        XCTAssertEqual(AOAssistantPlan.adding(d, to: plans, now: h(7)).map(\.id), ["d"])
+    }
+
+    func testActionsFromClaudeAreChecked() throws {
+        let range = 0.5...1.5
+        // t0 is Saturday 2026-05-09 06:00 UTC.
+        let plan = try AOAssistantAction.parse(tool: "plan_adjustment",
+                                               input: .object(["percent": .number(80), "minutes": .number(120), "starts_at": .string("2026-05-10 08:00"), "reason": .string("ride to work")]),
+                                               now: t0, range: range, calendar: utc).get()
+        XCTAssertEqual(plan, .plan(scale: 0.8, start: h(26), end: h(28), reason: "ride to work"))
+        XCTAssertEqual(plan.summary(now: t0, calendar: utc), "Insulin needs 80%, tomorrow 08:00 to tomorrow 10:00 — ride to work")
+
+        // Starting now, numbers given as strings are fine.
+        let now = try AOAssistantAction.parse(tool: "plan_adjustment", input: .object(["percent": .string("110"), "minutes": .number(60), "reason": .string("")]),
+                                              now: t0, range: range, calendar: utc).get()
+        XCTAssertEqual(now, .plan(scale: 1.1, start: t0, end: h(1), reason: ""))
+        XCTAssertEqual(now.summary(now: t0, calendar: utc), "Insulin needs 110%, now until 07:00")
+
+        func fails(_ name: String, _ input: [String: AOJSON]) -> String? {
+            if case .failure(let e) = AOAssistantAction.parse(tool: name, input: .object(input), now: t0, range: range, calendar: utc) { return e.message }
+            return nil
+        }
+        XCTAssertEqual(fails("plan_adjustment", ["percent": .number(160), "minutes": .number(60)]), "160% is outside his limits (50%–150%).")
+        XCTAssertNotNil(fails("plan_adjustment", ["percent": .number(80)]))                                     // no minutes
+        XCTAssertNotNil(fails("plan_adjustment", ["percent": .number(80), "minutes": .number(500)]))           // over 6 h
+        XCTAssertNotNil(fails("plan_adjustment", ["percent": .number(80), "minutes": .number(60), "starts_at": .string("2026-05-09 05:00")]))  // past
+        XCTAssertNotNil(fails("plan_adjustment", ["percent": .number(80), "minutes": .number(60), "starts_at": .string("2026-05-12 08:00")]))  // > 48 h
+        XCTAssertNotNil(fails("plan_adjustment", ["percent": .number(80), "minutes": .number(60), "starts_at": .string("tomorrow")]))
+        XCTAssertNotNil(fails("log_event", ["kind": .string("pizza")]))
+        XCTAssertNotNil(fails("deliver_bolus", ["units": .number(2)]))
+        XCTAssertEqual(try AOAssistantAction.parse(tool: "log_event", input: .object(["kind": .string("stress")]), now: t0, range: range, calendar: utc).get(), .log(.stress))
+        XCTAssertEqual(try AOAssistantAction.parse(tool: "log_site_change", input: .object(["location": .string("  left arm ")]), now: t0, range: range, calendar: utc).get(),
+                       .siteChange(location: "left arm"))
+        XCTAssertEqual(try AOAssistantAction.parse(tool: "log_site_change", input: .object([:]), now: t0, range: range, calendar: utc).get(), .siteChange(location: nil))
+    }
+
+    private func toolUse(_ id: String, _ name: String, _ input: [String: AOJSON] = [:]) -> AOJSON {
+        .object(["type": .string("tool_use"), "id": .string(id), "name": .string(name), "input": .object(input)])
+    }
+
+    func testRequestStartsWithYouAndAnswersEveryToolCall() {
+        let messages: [AOChatMessage] = [
+            AOChatMessage(role: .assistant, content: [.object(["type": .string("text"), "text": .string("old")])], date: t0),
+            .userText("Plan my ride", at: t0),
+            AOChatMessage(role: .assistant, content: [toolUse("t1", "plan_adjustment")], date: t0),   // interrupted: no result
+            .appNote("Confirmed", forClaude: "He confirmed it.", at: t0),
+            .userText("Thanks", at: t0),
+        ]
+        let out = AOAssistantRequest.messages(messages)
+        XCTAssertEqual(out.map { $0["role"] as? String }, ["user", "assistant", "user"])
+        let last = out[2]["content"] as? [[String: Any]] ?? []
+        // The missing result comes first, then the note and the new message.
+        XCTAssertEqual(last.first?["type"] as? String, "tool_result")
+        XCTAssertEqual(last.first?["tool_use_id"] as? String, "t1")
+        XCTAssertEqual(last.count, 3)
+        XCTAssertEqual(last[1]["text"] as? String, "[Note from the app] He confirmed it.")
+    }
+
+    private final class FakeHost: AOAssistantHost {
+        var statusCalls = 0
+        var memory: [AOMemoryNote] = []
+        var performed: [AOAssistantAction] = []
+        func assistantStatus() async -> String { statusCalls += 1; return "Glucose 182 and flat." }
+        func assistantSettings() -> String { "Adaptive Adjustments on" }
+        func assistantHistory(days: Int) async -> String { "\(days) days" }
+        func assistantRange() -> ClosedRange<Double> { 0.5...1.5 }
+        func assistantMemory() -> [AOMemoryNote] { memory }
+        func assistantRemember(_ text: String) -> Result<AOMemoryNote, AOAssistantError> {
+            let note = AOMemoryNote(id: "m1", text: text, date: Date())
+            memory.append(note)
+            return .success(note)
+        }
+        func assistantForget(_ id: String) -> Bool { false }
+        func assistantPlans() -> [AOAssistantPlan] { [] }
+        func assistantDecisions() -> [AOClaudeDecision] { [] }
+        func assistantPerform(_ action: AOAssistantAction) async -> Result<String, AOAssistantError> {
+            performed.append(action)
+            return .success("ok")
+        }
+    }
+
+    private final class FakeAPI {
+        var replies: [[String: Any]]
+        var bodies: [[String: Any]] = []
+        init(_ replies: [[String: Any]]) { self.replies = replies }
+        func send(_ body: Data) async throws -> Data {
+            bodies.append((try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:])
+            return try JSONSerialization.data(withJSONObject: replies.removeFirst())
+        }
+    }
+
+    func testChatRunsReadToolsAndOnlyProposesActions() async throws {
+        let host = FakeHost()
+        let toolCall: [String: Any] = [
+            "stop_reason": "tool_use",
+            "content": [
+                ["type": "tool_use", "id": "a", "name": "get_status", "input": [String: Any]()],
+                ["type": "tool_use", "id": "b", "name": "remember", "input": ["note": "Rides Tue and Thu"]],
+                ["type": "tool_use", "id": "c", "name": "plan_adjustment", "input": ["percent": 80, "minutes": 90, "reason": "ride"]],
+            ] as [[String: Any]],
+        ]
+        let answer: [String: Any] = ["stop_reason": "end_turn", "content": [["type": "text", "text": "I've set up a plan for you to confirm."]]]
+        let api = FakeAPI([toolCall, answer])
+        var log = AOChatLog()
+        log.messages = [.userText("I'm riding now", at: t0)]
+
+        let turn = await AOAssistantEngine.run(log: log, host: host, model: "claude-sonnet-5-5", calendar: utc, now: { self.t0 }, send: api.send)
+
+        XCTAssertNil(turn.error)
+        XCTAssertEqual(turn.messages.map(\.role), [.assistant, .user, .assistant])
+        XCTAssertEqual(turn.messages.last?.text, "I've set up a plan for you to confirm.")
+        // Read tools ran; memory saved; the action is only a card.
+        XCTAssertGreaterThanOrEqual(host.statusCalls, 1)
+        XCTAssertEqual(host.memory.map(\.text), ["Rides Tue and Thu"])
+        XCTAssertTrue(host.performed.isEmpty)
+        XCTAssertEqual(turn.actions.count, 1)
+        XCTAssertEqual(turn.actions.first?.status, .pending)
+        XCTAssertEqual(turn.actions.first?.action, .plan(scale: 0.8, start: t0, end: m(90, from: t0), reason: "ride"))
+        // The second request carries the three results, first in its last user turn.
+        let second = api.bodies[1]["messages"] as? [[String: Any]] ?? []
+        let results = second.last?["content"] as? [[String: Any]] ?? []
+        XCTAssertEqual(results.compactMap { $0["tool_use_id"] as? String }, ["a", "b", "c"])
+        XCTAssertEqual(results.first?["content"] as? String, "Glucose 182 and flat.")
+        XCTAssertTrue((results.last?["content"] as? String ?? "").hasPrefix("Shown to him as a card to confirm"))
+        // Tools and the cached instructions are sent; memory goes into the live context.
+        XCTAssertEqual((api.bodies[0]["tools"] as? [Any])?.count, AOAssistantPrompt.tools.count)
+        let system = api.bodies[1]["system"] as? [[String: Any]] ?? []
+        XCTAssertEqual(system.count, 2)
+        XCTAssertTrue((system[1]["text"] as? String ?? "").contains("m1: Rides Tue and Thu"))
+    }
+
+    func testChatReportsAPIErrors() async {
+        let api = FakeAPI([["type": "error", "error": ["type": "authentication_error", "message": "invalid x-api-key"]]])
+        var log = AOChatLog()
+        log.messages = [.userText("Hi", at: t0)]
+        let turn = await AOAssistantEngine.run(log: log, host: FakeHost(), model: "m", calendar: utc, now: { self.t0 }, send: api.send)
+        XCTAssertEqual(turn.error, "invalid x-api-key")
+        XCTAssertTrue(turn.messages.isEmpty)
+    }
+
+    @MainActor
+    func testConversationRowsShowTextChipsCardsAndNotes() {
+        var log = AOChatLog()
+        log.messages = [
+            .userText("Plan my ride", at: t0),
+            AOChatMessage(role: .assistant, content: [
+                .object(["type": .string("text"), "text": .string("Looking.")]),
+                toolUse("s", "get_history", ["days": .number(7)]),
+                toolUse("p", "plan_adjustment"),
+            ], date: t0),
+            AOChatMessage(role: .user, content: [AOAssistantRequest.toolResult(id: "s", text: "…"), AOAssistantRequest.toolResult(id: "p", text: "…")], date: t0),
+            .appNote("Confirmed: Insulin needs 80%", forClaude: "He confirmed.", at: t0),
+        ]
+        log.actions = [AOChatAction(id: "p", action: .clearPlans, summary: "Cancel all plans", status: .pending, result: nil)]
+        let rows = ClaudeChatModel.rows(log)
+        XCTAssertEqual(rows.count, 5)
+        guard rows.count == 5 else { return }
+        if case .user(_, let t) = rows[0] { XCTAssertEqual(t, "Plan my ride") } else { XCTFail("user") }
+        if case .claude(_, let t) = rows[1] { XCTAssertEqual(t, "Looking.") } else { XCTFail("claude") }
+        if case .chip(_, let t) = rows[2] { XCTAssertEqual(t, "Looked at the last 7 days") } else { XCTFail("chip") }
+        if case .action(let a) = rows[3] { XCTAssertEqual(a.id, "p") } else { XCTFail("action") }
+        if case .note(_, let t) = rows[4] { XCTAssertEqual(t, "Confirmed: Insulin needs 80%") } else { XCTFail("note") }
+    }
+
+    func testDecisionLogKeeps48Hours() {
+        let old = AOClaudeDecision(date: t0, scale: 1.1, reason: "high", glucose: 190, model: "m")
+        let new = AOClaudeDecision(date: h(49), scale: 0.9, reason: "falling", glucose: 110, model: "m")
+        XCTAssertEqual(AOClaudeDecision.appending(new, to: [old], now: h(49)).map(\.reason), ["falling"])
+    }
+
+    func testFiveMinutePromptCarriesHisNotes() {
+        var s = AOClaude.Snapshot(now: h(10), glucose: [], doses: [], carbs: [], insulinOnBoard: 1, typicalInsulinOnBoard: nil,
+                                  isf: nil, basal: nil, target: nil, range: 0.8...1.2, currentScale: 1, activeSignals: [],
+                                  otherAdjustments: [], dayForecast: nil, siteAgeHours: nil, siteFailureSuspected: false,
+                                  stepsLast2h: nil, lastNight: nil, notes: ["Rides Tue and Thu", "Planned: 80% from 08:00 to 10:00 (ride)"])
+        s.calendar = utc
+        let p = AOClaude.userPrompt(s)
+        XCTAssertTrue(p.contains("His notes and plans"), p)
+        XCTAssertTrue(p.contains("- Rides Tue and Thu"))
+        XCTAssertTrue(p.contains("- Planned: 80% from 08:00 to 10:00 (ride)"))
+    }
+
+    func testJSONRoundTrip() throws {
+        let value = AOJSON(any: ["a": 1, "b": true, "c": ["x", NSNull()], "d": ["e": 2.5]] as [String: Any])
+        let data = try JSONEncoder().encode(value)
+        XCTAssertEqual(try JSONDecoder().decode(AOJSON.self, from: data), value)
+        XCTAssertEqual(value["b"], .bool(true))
+        XCTAssertEqual(value["a"]?.numberValue, 1)
+    }
 }
