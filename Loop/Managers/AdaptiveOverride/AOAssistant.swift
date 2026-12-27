@@ -545,8 +545,17 @@ enum AOAssistantRequest {
                 out.append((role, content))
             }
         }
+        // Claude's reasoning ("thinking") is signed against the exact system prompt it was written
+        // under, and ours carries the live picture, so it's only valid within the turn that made it.
+        // Earlier turns' reasoning is left out (the API accepts that; sending it back is refused).
+        let turnStart = recent.lastIndex { $0.role == .user && $0.toolResultIDs.isEmpty } ?? 0
         for (i, m) in recent.enumerated() {
-            append(m.role, m.content)
+            var content = m.content
+            if m.role == .assistant && i < turnStart {
+                content = content.filter { !isThinking($0) }
+                if content.isEmpty { continue }
+            }
+            append(m.role, content)
             let ids = m.toolUseIDs
             if m.role == .assistant, !ids.isEmpty {
                 let answered = Set(i + 1 < recent.count ? recent[i + 1].toolResultIDs : [])
@@ -557,6 +566,11 @@ enum AOAssistantRequest {
             }
         }
         return out.map { ["role": $0.role.rawValue, "content": $0.content.map(\.any)] }
+    }
+
+    static func isThinking(_ block: AOJSON) -> Bool {
+        let type = block["type"]?.stringValue
+        return type == "thinking" || type == "redacted_thinking"
     }
 
     static func toolResult(id: String, text: String, isError: Bool = false) -> AOJSON {
@@ -595,11 +609,12 @@ enum AOAssistantEngine {
                     now: @escaping () -> Date = { Date() }, send: Send) async -> AOAssistantTurn {
         var turn = AOAssistantTurn()
         var all = log.messages
+        // The live picture is read once per turn, so the system prompt stays the same while Claude
+        // uses tools (its reasoning within the turn stays valid, and the prompt cache keeps working).
+        let context = AOAssistantPrompt.context(now: now(), calendar: calendar, status: await host.assistantStatus(),
+                                                settings: host.assistantSettings(), memory: host.assistantMemory(),
+                                                plans: host.assistantPlans(), decisions: host.assistantDecisions())
         for _ in 0..<maxRounds {
-            let current = now()
-            let context = AOAssistantPrompt.context(now: current, calendar: calendar, status: await host.assistantStatus(),
-                                                    settings: host.assistantSettings(), memory: host.assistantMemory(),
-                                                    plans: host.assistantPlans(), decisions: host.assistantDecisions())
             guard let body = AOAssistantRequest.body(model: model, context: context, messages: AOAssistantRequest.messages(all)) else {
                 turn.error = "Couldn't build the request."
                 return turn
