@@ -1427,6 +1427,27 @@ extension AdaptiveOverrideTests {
         XCTAssertEqual(last[1]["text"] as? String, "[Note from the app] He confirmed it.")
     }
 
+    func testEarlierTurnsReasoningIsLeftOut() {
+        let thinking: AOJSON = .object(["type": .string("thinking"), "thinking": .string("…"), "signature": .string("sig")])
+        let text: AOJSON = .object(["type": .string("text"), "text": .string("Here's why.")])
+        let messages: [AOChatMessage] = [
+            .userText("Why 110%?", at: t0),
+            AOChatMessage(role: .assistant, content: [thinking, text], date: t0),
+            AOChatMessage(role: .assistant, content: [.object(["type": .string("redacted_thinking"), "data": .string("x")])], date: t0),
+            .userText("And now?", at: t0),
+            AOChatMessage(role: .assistant, content: [thinking, toolUse("t1", "get_status")], date: t0),
+            AOChatMessage(role: .user, content: [AOAssistantRequest.toolResult(id: "t1", text: "ok")], date: t0),
+        ]
+        let out = AOAssistantRequest.messages(messages)
+        XCTAssertEqual(out.map { $0["role"] as? String }, ["user", "assistant", "user", "assistant", "user"])
+        // The earlier answer keeps its text only; the reasoning-only message is gone.
+        let earlier = out[1]["content"] as? [[String: Any]] ?? []
+        XCTAssertEqual(earlier.compactMap { $0["type"] as? String }, ["text"])
+        // This turn's reasoning stays with its tool call.
+        let current = out[3]["content"] as? [[String: Any]] ?? []
+        XCTAssertEqual(current.compactMap { $0["type"] as? String }, ["thinking", "tool_use"])
+    }
+
     private final class FakeHost: AOAssistantHost {
         var statusCalls = 0
         var memory: [AOMemoryNote] = []
@@ -1493,11 +1514,14 @@ extension AdaptiveOverrideTests {
         XCTAssertEqual(results.compactMap { $0["tool_use_id"] as? String }, ["a", "b", "c"])
         XCTAssertEqual(results.first?["content"] as? String, "Glucose 182 and flat.")
         XCTAssertTrue((results.last?["content"] as? String ?? "").hasPrefix("Shown to him as a card to confirm"))
-        // Tools and the cached instructions are sent; memory goes into the live context.
+        // Tools and the cached instructions are sent. The live context is read once per answer,
+        // so both requests carry the same system prompt (Claude's reasoning stays valid).
         XCTAssertEqual((api.bodies[0]["tools"] as? [Any])?.count, AOAssistantPrompt.tools.count)
+        let first = api.bodies[0]["system"] as? [[String: Any]] ?? []
         let system = api.bodies[1]["system"] as? [[String: Any]] ?? []
         XCTAssertEqual(system.count, 2)
-        XCTAssertTrue((system[1]["text"] as? String ?? "").contains("m1: Rides Tue and Thu"))
+        XCTAssertEqual(first.compactMap { $0["text"] as? String }, system.compactMap { $0["text"] as? String })
+        XCTAssertTrue((system[1]["text"] as? String ?? "").contains("Glucose 182 and flat."))
     }
 
     func testChatReportsAPIErrors() async {
