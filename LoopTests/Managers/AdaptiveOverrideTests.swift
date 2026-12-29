@@ -752,23 +752,6 @@ final class AdaptiveOverrideTests: XCTestCase {
         XCTAssertEqual(AOClaude.parse(#"{"scale": 1.0}"#, range: range)?.reason, "No reason given")
     }
 
-    func testClaudeAskedOncePerReading() {
-        let model = AOClaude.defaultModel
-        let answer = AOClaude.Answer(scale: 1.05, reason: "r", model: model, askedAt: h(1), glucoseDate: m(-1, from: h(1)))
-        // Same reading: reuse.
-        XCTAssertFalse(AOClaude.needsCall(cached: answer, latestGlucose: m(-1, from: h(1)), model: model, now: m(3, from: h(1))))
-        // New reading: ask.
-        XCTAssertTrue(AOClaude.needsCall(cached: answer, latestGlucose: m(4, from: h(1)), model: model, now: m(5, from: h(1))))
-        // Other model chosen: ask.
-        XCTAssertTrue(AOClaude.needsCall(cached: answer, latestGlucose: m(-1, from: h(1)), model: "claude-haiku-5-5", now: m(3, from: h(1))))
-        // Nothing cached: ask; no reading at all: don't.
-        XCTAssertTrue(AOClaude.needsCall(cached: nil, latestGlucose: h(1), model: model, now: h(1)))
-        XCTAssertFalse(AOClaude.needsCall(cached: nil, latestGlucose: nil, model: model, now: h(1)))
-        // An answer is only used for 11 minutes.
-        XCTAssertNotNil(AOClaude.usable(answer, now: m(10, from: h(1))))
-        XCTAssertNil(AOClaude.usable(answer, now: m(12, from: h(1))))
-    }
-
     func testClaudeRangeIsYourLimitsNotTheStrongWidening() {
         var c = AOConfig()
         c.learningStrength = .strong      // widens the learned patterns' top to 130%

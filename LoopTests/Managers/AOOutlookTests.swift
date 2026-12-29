@@ -325,8 +325,114 @@ final class AOOutlookTests: XCTestCase {
         let body = try XCTUnwrap(AOClaude.requestBody(model: "claude-sonnet-5-5", user: "hi"))
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertGreaterThanOrEqual(json["max_tokens"] as? Int ?? 0, 2000)
-        XCTAssertEqual((json["output_config"] as? [String: Any])?["effort"] as? String, "low")
+        XCTAssertEqual((json["output_config"] as? [String: Any])?["effort"] as? String, "medium")
         let cut = Data(#"{"stop_reason":"max_tokens","content":[{"type":"thinking","thinking":""}]}"#.utf8)
         XCTAssertEqual(AOClaude.replyText(cut).error, "Ran out of room before answering")
+    }
+
+    func testSuggestionsSleepAtNightUnlessYoureOut() {
+        let run = AOOutlookRun(date: at(21), fingerprint: AOOutlookFingerprint(input(21)))
+        XCTAssertEqual(decide(run, input(23.5, events: [event("f", "Flight", 9, 11, day: 29)])), .cached(because: "night"))
+        XCTAssertEqual(decide(run, input(2, day: 29)), .cached(because: "night"))
+        var out = input(23.5)
+        out.place = AOPlaceNow(label: "Bar Goto (bar)", since: nil)
+        XCTAssertEqual(decide(run, out), .look(because: "place:Bar Goto (bar)"))
+    }
+
+    // MARK: Claude mode: when it's asked
+
+    private func moment(_ hour: Double, _ glucose: Double, rate: Double = 0, course: [Double]? = nil, day: Int = 28, asleep: Bool = false,
+                        bolus: Double? = nil, signals: Set<String> = [], iob: Double = 1) -> AOClaudeMoment {
+        AOClaudeMoment(date: at(hour, day: day), glucose: glucose, perMinute: rate, course: course ?? Array(repeating: glucose, count: 13), insulinRatio: iob,
+                       lastManualBolus: bolus.map { at($0) }, signals: signals, asleep: asleep)
+    }
+
+    private func answer(_ scale: Double, at hour: Double, hold minutes: Double? = nil, day: Int = 28) -> AOClaude.Answer {
+        AOClaude.Answer(scale: scale, reason: "r", model: "m", askedAt: at(hour, day: day), glucoseDate: at(hour, day: day), hold: minutes.map { $0 * 60 })
+    }
+
+    func testClaudeIsntAskedWhenAllIsSteady() {
+        XCTAssertEqual(AOClaudePacer.step(moment(14, 118), answer: nil, state: .init()), .steady)
+        XCTAssertEqual(AOClaudePacer.step(moment(3, 160, asleep: true), answer: nil, state: .init(lastAsk: at(-4))), .steady)
+        // The same high counts by day, not in the night; a higher one counts then too.
+        XCTAssertEqual(AOClaudePacer.step(moment(14, 180), answer: nil, state: .init()), .ask("glucose is high"))
+        XCTAssertEqual(AOClaudePacer.step(moment(3, 180, asleep: true), answer: nil, state: .init()), .steady)
+        XCTAssertEqual(AOClaudePacer.step(moment(3, 200, asleep: true), answer: nil, state: .init()), .ask("glucose is high"))
+        XCTAssertEqual(AOClaudePacer.step(moment(3, 100, course: [100, 85, 66], asleep: true), answer: nil, state: .init()), .ask("heading low"))
+        XCTAssertEqual(AOClaudePacer.step(moment(14, 140, rate: -2.4), answer: nil, state: .init()), .ask("falling fast"))
+    }
+
+    func testAnAnswerStandsUntilItsTimeOrASurprise() {
+        let asked = moment(14, 190, course: [190, 186, 180, 172, 165, 158, 150])
+        let state = AOClaudePacer.State(lastAsk: at(14), failures: 0, moment: asked)
+        let held = answer(1.1, at: 14, hold: 40)
+        // As forecast: nothing to ask at any reading in between.
+        for (minutes, g) in [(5.0, 189.0), (15, 187), (25, 183), (35, 176)] {
+            XCTAssertEqual(AOClaudePacer.step(moment(14 + minutes / 60, g), answer: held, state: state), .hold, "\(minutes)")
+        }
+        XCTAssertEqual(AOClaudePacer.step(moment(14.7, 172), answer: held, state: state), .ask("checking whether 110% is still right"))
+        XCTAssertEqual(AOClaudePacer.step(moment(14.35, 222), answer: held, state: state), .ask("higher than Loop expected"))
+        XCTAssertEqual(AOClaudePacer.step(moment(14.35, 180, rate: -1.6), answer: held, state: state), .ask("coming down on more insulin"))
+        XCTAssertEqual(AOClaudePacer.step(moment(14.35, 183, bolus: 14.2), answer: held, state: state), .ask("a new bolus"))
+        XCTAssertEqual(AOClaudePacer.step(moment(14.35, 183, signals: ["Recent exercise"]), answer: held, state: state), .ask("recent exercise"))
+        // Too soon after asking, even with a reason; back in range, an increase just ends.
+        XCTAssertEqual(AOClaudePacer.step(moment(14.1, 225), answer: held, state: state), .hold)
+        XCTAssertEqual(AOClaudePacer.step(moment(14.6, 112, rate: -0.5, course: [112]), answer: held, state: .init(lastAsk: at(14))), .steady)
+    }
+
+    func testHoldsAreBounded() {
+        XCTAssertEqual(AOClaudePacer.hold(answer(1.1, at: 1, hold: 300)), 45 * 60)
+        XCTAssertEqual(AOClaudePacer.hold(answer(0.8, at: 1, hold: 300)), 75 * 60)
+        XCTAssertEqual(AOClaudePacer.hold(answer(0.3, at: 1, hold: 300)), 30 * 60)
+        XCTAssertEqual(AOClaudePacer.hold(answer(1, at: 1, hold: 300)), 120 * 60)
+        XCTAssertEqual(AOClaudePacer.hold(answer(1, at: 1, hold: 1)), 15 * 60)
+        XCTAssertEqual(AOClaudePacer.hold(answer(1, at: 1)), 30 * 60)
+        let parsed = AOClaude.parse(#"{"scale": 0.9, "reason": "x", "hold_minutes": 50}"#, range: 0.8...1.2)
+        XCTAssertEqual(parsed?.hold, 3000)
+        XCTAssertNil(AOClaude.parse(#"{"scale": 0.9, "reason": "x"}"#, range: 0.8...1.2)?.hold ?? nil)
+    }
+
+    func testWhenClaudeCantBeReached() {
+        let state = AOClaudePacer.State(lastAsk: at(14.75), failures: 1, moment: moment(14.75, 190))
+        // The increase's time is up and the retry has to wait: kept briefly, then dropped.
+        XCTAssertEqual(AOClaudePacer.step(moment(14.9, 190), answer: answer(1.1, at: 14, hold: 45), state: state), .hold)
+        XCTAssertEqual(AOClaudePacer.step(moment(15.02, 190), answer: answer(1.1, at: 14, hold: 45), state: state), .wait)
+        XCTAssertEqual(AOClaudePacer.step(moment(15.3, 190), answer: nil, state: state), .ask("glucose is high"))
+    }
+
+    func testAsleepNeedsTheHourAndStillness() {
+        XCTAssertTrue(AOClaudeMoment.isAsleep(at(2), stepsLastHour: 0, calendar: utc))
+        XCTAssertTrue(AOClaudeMoment.isAsleep(at(23.2), stepsLastHour: nil, calendar: utc))
+        XCTAssertFalse(AOClaudeMoment.isAsleep(at(23.2), stepsLastHour: 900, calendar: utc))
+        XCTAssertFalse(AOClaudeMoment.isAsleep(at(7), stepsLastHour: 0, calendar: utc))
+    }
+
+    /// A full day of readings: a quiet night, three meals with spikes, an afternoon ride. It was 288 calls.
+    func testADayTakesAFewDozenCallsAndAQuietNightNone() {
+        func glucose(_ h: Double) -> Double {
+            func bump(_ c: Double, _ height: Double, _ w: Double) -> Double { height * exp(-pow((h - c) / w, 2)) }
+            return 112 + bump(9, 95, 0.9) + bump(13.3, 70, 0.8) + bump(20.3, 110, 1.1) - bump(18, 30, 0.7) + 5 * sin(h * 2)
+        }
+        var state = AOClaudePacer.State(), cached: AOClaude.Answer?, night = 0, day = 0
+        for i in 0..<288 {
+            let h = Double(i) / 12, g = glucose(h)
+            // Loop's forecast knows part of what's coming.
+            let course = (0...12).map { k in g + 0.6 * (glucose(h + Double(k) / 4) - g) }
+            var m = moment(h, g, rate: (g - glucose(h - 0.25)) / 15, course: course, asleep: h < 6.5 || h >= 23)
+            m.lastManualBolus = [20, 13, 8.7].first { $0 <= h }.map { at($0) }
+            m.signals = h >= 17.7 && h < 20.7 ? ["Recent exercise"] : []
+            switch AOClaudePacer.step(m, answer: cached, state: state) {
+            case .ask:
+                if m.asleep { night += 1 } else { day += 1 }
+                state = .init(lastAsk: m.date, failures: 0, moment: m)
+                cached = answer(g > 175 ? 1.1 : g < 95 ? 0.85 : 1, at: h, hold: 30)
+            case .steady: cached = nil
+            case .hold, .wait: break
+            }
+        }
+        XCTAssertEqual(night, 0)
+        XCTAssertGreaterThanOrEqual(day, 8)
+        XCTAssertLessThanOrEqual(day, 32)
+        print("calls in a day:", day)
     }
 }

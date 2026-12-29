@@ -3,7 +3,7 @@
 //  Loop
 //
 //  Opened from the Claude button on the home screen: a conversation with Claude about dosing
-//  (with memory and actions you confirm), and the log of its 5-minute decisions.
+//  (with memory and actions you confirm), and the log of its automatic decisions.
 //
 
 import SwiftUI
@@ -477,7 +477,7 @@ struct ClaudeActionCard: View {
     }
 }
 
-/// What Adaptive Adjustments is doing, plans you confirmed, and Claude's 5-minute decisions.
+/// What Adaptive Adjustments is doing, plans you confirmed, and Claude's automatic decisions.
 struct ClaudeDecisionsList: View {
     @ObservedObject var model: ClaudeChatModel
 
@@ -586,7 +586,7 @@ struct ClaudeMemoryView: View {
                             }
                     }
                 } footer: {
-                    Text("Claude uses these notes in every chat and in its 5-minute decisions. Swipe left to forget one.")
+                    Text("Claude uses these notes in every chat and in its automatic decisions. Swipe left to forget one.")
                 }
             }
             .navigationTitle("Memory")

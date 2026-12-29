@@ -6,7 +6,7 @@
 //
 //  What it can do:
 //   - Look things up on its own (tools that only read): your numbers right now, past days,
-//     its own recent 5-minute decisions, and its memory.
+//     its own recent automatic decisions, and its memory.
 //   - Remember things you tell it (short notes, shown and deletable in the app). The notes
 //     also go to the 5-minute Claude decisions as context.
 //   - Propose actions, which happen only when you tap Confirm on a card in the conversation:
@@ -153,7 +153,7 @@ struct AOAssistantPlan: Codable, Equatable, Identifiable {
     }
 }
 
-// MARK: - Log of the 5-minute decisions
+// MARK: - Log of the automatic decisions
 
 struct AOClaudeDecision: Codable, Equatable, Identifiable {
     let date: Date
@@ -378,7 +378,7 @@ struct AOChatLog: Codable, Equatable {
 // MARK: - What the app gives Claude
 
 protocol AOAssistantHost: AnyObject {
-    /// The same picture the 5-minute decisions get, plus the current status.
+    /// The same picture the automatic decisions get, plus the current status.
     func assistantStatus() async -> String
     /// One line per setting that matters (adaptive on/off, mode, Claude mode, limits).
     func assistantSettings() -> String
@@ -411,14 +411,14 @@ enum AOAssistantPrompt {
     How the app works: Loop doses every 5 minutes from his settings. On top, "Adaptive Adjustments" \
     sets an insulin-needs percentage (100% normal; 80% about 20% less insulin; it scales basal, \
     correction factor and carb ratio). The percentage comes from learned patterns, or from Claude \
-    every 5 minutes when Claude mode is on (those are "decisions"), or from a plan he confirmed here. \
+    when something needs a decision and Claude mode is on (those are "decisions"; when glucose is steady it isn't asked), or from a plan he confirmed here. \
     Guards in code always apply: his lowest/highest limits, no increase while low or falling or with a \
     suspected site problem, increases at most 5% per update, above 120% only when glucose is 140+ \
     without lots of insulin on board, and his own overrides and presets always win.
 
     Tools: read-only tools (get_status, get_history, get_decisions) run at once; use them instead of \
     guessing, and never invent numbers. remember/forget manage your memory: short notes that persist \
-    across conversations and are also shown to the 5-minute decisions. Remember durable facts and \
+    across conversations and are also shown to the automatic decisions. Remember durable facts and \
     preferences he states (routines, how his body responds, what he wants you to watch for), not \
     passing details. Action tools (plan_adjustment, clear_plans, start_workout_soon, \
     cancel_workout_soon, log_event, log_site_change) never act directly: each shows him a card to \
@@ -453,7 +453,7 @@ enum AOAssistantPrompt {
         }.joined(separator: "\n"))
         lines.append("")
         let recent = decisions.filter { $0.date > now.addingTimeInterval(-2 * 3600) }.suffix(12)
-        lines.append("5-minute decisions, last 2 h:")
+        lines.append("Automatic decisions, last 2 h:")
         lines.append(recent.isEmpty ? "(none)" : recent.map { decisionLine($0, calendar: calendar) }.joined(separator: "\n"))
         lines.append("")
         lines.append("Current picture:")
@@ -486,12 +486,12 @@ enum AOAssistantPrompt {
         tool("get_status", "His current glucose (last 3 h), insulin on board, recent boluses and carbs, Loop's forecast, detected signals and what Adaptive Adjustments is doing now."),
         tool("get_history", "Day-by-day glucose summary (time in range 70-180, below 70, above 180, average, insulin) and the median by hour of day, for the last N days.",
              ["days": prop("integer", extra: ["minimum": 1, "maximum": 30])], required: ["days"]),
-        tool("get_decisions", "The 5-minute decisions (percentage, glucose, reason) over the last N hours, up to 48.",
+        tool("get_decisions", "The automatic decisions (percentage, glucose, reason) over the last N hours, up to 48.",
              ["hours": prop("number", extra: ["minimum": 1, "maximum": 48])], required: ["hours"]),
-        tool("remember", "Save a short durable note to memory (under 300 characters). Shown to him in the app, used in future chats and by the 5-minute decisions.",
+        tool("remember", "Save a short durable note to memory (under 300 characters). Shown to him in the app, used in future chats and by the automatic decisions.",
              ["note": prop("string")], required: ["note"]),
         tool("forget", "Delete a memory note by its id.", ["id": prop("string")], required: ["id"]),
-        tool("plan_adjustment", "Propose an insulin-needs percentage for a time window, now or later (he confirms on a card). It replaces the learned patterns and Claude's 5-minute decisions for that window; protective reductions (rides, moving around) still apply on top, and all guards apply. Replaces any plan it overlaps.",
+        tool("plan_adjustment", "Propose an insulin-needs percentage for a time window, now or later (he confirms on a card). It replaces the learned patterns and Claude's automatic decisions for that window; protective reductions (rides, moving around) still apply on top, and all guards apply. Replaces any plan it overlaps.",
              ["percent": prop("number", "e.g. 80 for 20% less insulin. Must be within his limits."),
               "minutes": prop("number", "How long, 15 to 360."),
               "starts_at": prop("string", "Local start time 'YYYY-MM-DD HH:mm', up to 48 h ahead. Omit to start now."),

@@ -81,6 +81,7 @@
 		A1C0DE0712F000001000B658 /* AOAssistant.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0722F000001000B658 /* AOAssistant.swift */; };
 		A1C0DE0812F000001000B658 /* ClaudeChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0822F000001000B658 /* ClaudeChatView.swift */; };
 		A1C0DE0912F000001000B658 /* AOOutlook.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0922F000001000B658 /* AOOutlook.swift */; };
+		A1C0DE0E12F000001000B658 /* AOClaudePacing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0E22F000001000B658 /* AOClaudePacing.swift */; };
 		A1C0DE0A12F000001000B658 /* AOOutlookSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0A22F000001000B658 /* AOOutlookSources.swift */; };
 		A1C0DE0B12F000001000B658 /* AOOutlookCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0B22F000001000B658 /* AOOutlookCenter.swift */; };
 		A1C0DE0C12F000001000B658 /* ClaudeSuggestionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0C22F000001000B658 /* ClaudeSuggestionsView.swift */; };
@@ -849,6 +850,7 @@
 		A1C0DE0722F000001000B658 /* AOAssistant.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOAssistant.swift; sourceTree = "<group>"; };
 		A1C0DE0822F000001000B658 /* ClaudeChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeChatView.swift; sourceTree = "<group>"; };
 		A1C0DE0922F000001000B658 /* AOOutlook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOOutlook.swift; sourceTree = "<group>"; };
+		A1C0DE0E22F000001000B658 /* AOClaudePacing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOClaudePacing.swift; sourceTree = "<group>"; };
 		A1C0DE0A22F000001000B658 /* AOOutlookSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOOutlookSources.swift; sourceTree = "<group>"; };
 		A1C0DE0B22F000001000B658 /* AOOutlookCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOOutlookCenter.swift; sourceTree = "<group>"; };
 		A1C0DE0C22F000001000B658 /* ClaudeSuggestionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeSuggestionsView.swift; sourceTree = "<group>"; };
@@ -2112,6 +2114,7 @@
 				A1C0DE0322F000001000B658 /* FoodPurchases.swift */,
 				A1C0DE0722F000001000B658 /* AOAssistant.swift */,
 				A1C0DE0922F000001000B658 /* AOOutlook.swift */,
+				A1C0DE0E22F000001000B658 /* AOClaudePacing.swift */,
 				A1C0DE0A22F000001000B658 /* AOOutlookSources.swift */,
 				A1C0DE0B22F000001000B658 /* AOOutlookCenter.swift */,
 				A97F250725E056D500F0EE19 /* OnboardingManager.swift */,
@@ -3640,6 +3643,7 @@
 				A1C0DE0712F000001000B658 /* AOAssistant.swift in Sources */,
 				A1C0DE0812F000001000B658 /* ClaudeChatView.swift in Sources */,
 				A1C0DE0912F000001000B658 /* AOOutlook.swift in Sources */,
+				A1C0DE0E12F000001000B658 /* AOClaudePacing.swift in Sources */,
 				A1C0DE0A12F000001000B658 /* AOOutlookSources.swift in Sources */,
 				A1C0DE0B12F000001000B658 /* AOOutlookCenter.swift in Sources */,
 				A1C0DE0C12F000001000B658 /* ClaudeSuggestionsView.swift in Sources */,

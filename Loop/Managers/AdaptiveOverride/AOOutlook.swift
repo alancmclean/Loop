@@ -11,9 +11,10 @@
 //  AOOutlookSources.swift and the scheduling in AOOutlookCenter.swift.
 //
 //  How tokens are kept down:
-//   1. The phone does the watching. Every few minutes it turns all sources into a short list of
-//      facts and compares them with the facts from the last time Claude looked. No change that
-//      matters means no call: the cached cards stay.
+//   1. The phone does the watching. When your calendar or place changes, when you open the app, and
+//      otherwise every 15 minutes (hourly at night), it turns all sources into a short list of facts
+//      and compares them with those from the last time Claude looked. No change that matters means no
+//      call: the cached cards stay. Nights are quiet unless you're out.
 //   2. Habits are studied separately. A capable model reads two weeks of history every few days and
 //      writes about ten lines; every look ahead reuses those lines instead of the history.
 //   3. Looks ahead use a small, cheap model by default and only get summaries: no raw CGM lists,
@@ -214,8 +215,7 @@ struct AOOutlookFingerprint: Codable, Equatable {
         case 5..<10: return "morning"
         case 10..<14: return "midday"
         case 14..<18: return "afternoon"
-        case 18..<23: return "evening"
-        default: return "night"
+        default: return "evening"   // the night is no reason to look
         }
     }
 
@@ -268,7 +268,11 @@ enum AOOutlookPolicy {
         if looksToday >= budget.looks { return .cached(because: "today's looks are used up") }
         if tokensToday >= budget.tokens { return .cached(because: "today's tokens are used up") }
         let hour = calendar.component(.hour, from: now)
-        if hour < 5 { return .cached(because: "night") }
+        // At night only you being out and about is a reason (late home, an early start).
+        if hour >= 23 || hour < 5 {
+            let up = last.map { current.news(since: $0.fingerprint).strong.contains { $0.hasPrefix("place:") || $0.hasPrefix("moving:") } } ?? false
+            if !up { return .cached(because: "night") }
+        }
         guard let last else { return .look(because: "first look") }
         if last.failures > 0, let attempt {
             let wait = min(15 * 60 * pow(2, Double(last.failures - 1)), 2 * 3600)
@@ -315,7 +319,7 @@ struct AOTokenLedger: Codable, Equatable {
             switch self {
             case .suggestions: return "Suggestions"
             case .habits: return "Habit study"
-            case .decisions: return "5-minute decisions"
+            case .decisions: return "Automatic decisions"
             case .chat: return "Chat"
             }
         }

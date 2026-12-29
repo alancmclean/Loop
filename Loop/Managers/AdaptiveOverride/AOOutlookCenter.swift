@@ -2,10 +2,11 @@
 //  AOOutlookCenter.swift
 //  Loop
 //
-//  Runs the look ahead: gathers the facts on the phone every few minutes, asks Claude only when
+//  Runs the look ahead: gathers the facts on the phone when something changes, asks Claude only when
 //  `AOOutlookPolicy` says it's worth it, keeps the cards, and turns a tap into a plan.
 //
 
+import EventKit
 import Foundation
 import UIKit
 import UserNotifications
@@ -75,6 +76,9 @@ final class AOOutlookCenter: ObservableObject {
     private var isTicking = false
     private var lastTick: Date?
     private var hasSettled = false
+    private var calendarChanges: NSObjectProtocol?
+    /// Kept so iOS tells us when the calendar changes.
+    private let eventStore = EKEventStore()
     private var mailCount = 0
     private let log = OSLog(category: "AOOutlookCenter")
     private var manager: AdaptiveOverrideManager? { AdaptiveOverrideManager.shared }
@@ -88,6 +92,12 @@ final class AOOutlookCenter: ObservableObject {
             guard let self, self.settings.isOn, self.settings.location else { return }
             self.location.startIfAllowed()
             self.objectWillChange.send()
+        }
+        calendarChanges = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.settings.calendar else { return }
+                await self.tick(evenIfRecent: true)
+            }
         }
     }
 
@@ -151,7 +161,10 @@ final class AOOutlookCenter: ObservableObject {
     func tick(evenIfRecent: Bool = false, manual: Bool = false) async {
         guard settings.isOn, !isTicking, let manager else { return }
         let now = Date()
-        if !evenIfRecent, !manual, let lastTick, now.timeIntervalSince(lastTick) < 60 { return }
+        // Changes in calendar and place come in by themselves; this is for the slow facts.
+        let hour = calendar.component(.hour, from: now)
+        let pause: TimeInterval = hour >= 23 || hour < 5 ? 3600 : 15 * 60
+        if !evenIfRecent, !manual, let lastTick, now.timeIntervalSince(lastTick) < pause { return }
         isTicking = true
         defer { isTicking = false }
         lastTick = now

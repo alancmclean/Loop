@@ -702,7 +702,7 @@ struct ClaudeSuggestionsSettings: View {
                         ForEach(AOOutlookPrompt.models, id: \.id) { Text($0.name).tag($0.id) }
                     }
                 } header: { Text("Tokens") } footer: {
-                    Text("Your phone checks for changes for free and keeps the cards until something new comes up; only then does Claude look again. Haiku costs about a twentieth of Sonnet. Every few days your main Claude model studies the last two weeks once, and later looks reuse its notes.")
+                    Text("Your phone watches for changes for free and keeps the cards until something new comes up; only then does Claude look again. Nights are quiet unless you're out. Haiku costs about a twentieth of Sonnet. Every few days your main Claude model studies the last two weeks once, and later looks reuse its notes.")
                 }
 
                 usage
