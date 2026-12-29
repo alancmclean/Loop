@@ -1189,8 +1189,6 @@ enum AOClaude {
         ("claude-sonnet-5-5", "Sonnet"), ("claude-haiku-5-5", "Haiku"), ("claude-opus-5-5", "Opus"),
     ]
     static let defaultModel = "claude-sonnet-5-5"
-    /// An answer is used for at most this long (normally replaced at the next reading).
-    static let answerLifetime: TimeInterval = 11 * 60
     static let reasonMaxLength = 140
 
     struct Answer: Codable, Equatable {
@@ -1200,6 +1198,8 @@ enum AOClaude {
         /// When it was asked, and the CGM reading it was asked about.
         let askedAt: Date
         let glucoseDate: Date
+        /// How long Claude wants it to stand (see `AOClaudePacer.hold`).
+        var hold: TimeInterval?
     }
 
     /// A summary of the last hours, in mg/dL and units.
@@ -1275,13 +1275,17 @@ enum AOClaude {
     Don't count them twice.
     - A percentage at or below 25% also pauses Loop's automatic boluses until you raise it again.
     - Answer with only a JSON object and no other text: {"scale": <number within the allowed \
-    limits, e.g. 1.05>, "reason": "<one short plain-English sentence for him, under 120 characters>"}
+    limits, e.g. 1.05>, "reason": "<one short plain-English sentence for him, under 120 characters>", \
+    "hold_minutes": <15 to 120>}
+    - You are only asked when something needs a decision. Your answer stands for hold_minutes (at \
+    most 45 for an increase, 75 for a decrease); the app asks sooner if glucose leaves Loop's \
+    forecast or something new happens. When things are settling, choose a longer hold.
     """
 
     static let defaultInstructions = """
-    You help an automated insulin delivery app (Loop) for one adult with type 1 diabetes. Every \
-    5 minutes you choose an insulin-needs percentage that scales Loop's basal, correction factor \
-    and carb ratio for the next while. 100% means his normal settings; 110% means about 10% more \
+    You help an automated insulin delivery app (Loop) for one adult with type 1 diabetes. When \
+    something needs a decision you choose an insulin-needs percentage that scales Loop's basal, \
+    correction factor and carb ratio for the next while. 100% means his normal settings; 110% means about 10% more \
     insulin; 90% about 10% less. Loop still decides every dose itself, with its own safety limits; \
     the app also blocks any increase while glucose is low or falling or a site problem is \
     suspected, and moves at most 5% per update. You never choose a dose.
@@ -1406,7 +1410,7 @@ enum AOClaude {
     /// The scale and reason from Claude's reply, or nil if it isn't usable. The scale is clamped
     /// to `range`; anything that isn't a finite number between 0 and 3 is rejected outright
     /// (0 is allowed and means "as little as possible", which clamps to your lowest setting).
-    static func parse(_ text: String, range: ClosedRange<Double>) -> (scale: Double, reason: String)? {
+    static func parse(_ text: String, range: ClosedRange<Double>) -> (scale: Double, reason: String, hold: TimeInterval?)? {
         guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
               let data = String(text[open...close]).data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -1424,29 +1428,25 @@ enum AOClaude {
         if reason.count > reasonMaxLength { reason = String(reason.prefix(reasonMaxLength - 1)) + "…" }
         if reason.isEmpty { reason = "No reason given" }
         let clamped = min(max(scale, range.lowerBound), range.upperBound)
-        return ((clamped * 100).rounded() / 100, reason)
-    }
-
-    /// Ask again only for a new CGM reading (or when the last answer is too old to use).
-    static func needsCall(cached: Answer?, latestGlucose: Date?, model: String, now: Date) -> Bool {
-        guard let latest = latestGlucose else { return false }
-        guard let cached, cached.model == model, now.timeIntervalSince(cached.askedAt) < answerLifetime else { return true }
-        return latest > cached.glucoseDate
-    }
-
-    /// The cached answer if it's still fresh enough to use.
-    static func usable(_ answer: Answer?, now: Date) -> Answer? {
-        guard let answer, now.timeIntervalSince(answer.askedAt) < answerLifetime, now >= answer.askedAt else { return nil }
-        return answer
+        let minutes = (object["hold_minutes"] as? NSNumber)?.doubleValue ?? (object["hold_minutes"] as? String).flatMap(Double.init)
+        return ((clamped * 100).rounded() / 100, reason, minutes.flatMap { $0.isFinite && $0 > 0 ? $0 * 60 : nil })
     }
 
     /// Request body for the Messages API.
+    ///
+    /// Current models reason before they answer, and that counts toward `max_tokens`: with the old
+    /// limit of 300 the reasoning could use all of it and leave no answer. The instructions are cached
+    /// for an hour, since calls are usually 15 minutes or more apart.
     static func requestBody(model: String, user: String, instructions: String? = nil) -> Data? {
+        let cache: [String: Any] = ["type": "ephemeral", "ttl": "1h"]
+        let system: [String: Any] = ["type": "text", "text": systemPrompt(instructions), "cache_control": cache]
+        let message: [String: Any] = ["role": "user", "content": user]
         let body: [String: Any] = [
             "model": model,
-            "max_tokens": 300,
-            "system": [["type": "text", "text": systemPrompt(instructions), "cache_control": ["type": "ephemeral"]]],
-            "messages": [["role": "user", "content": user]],
+            "max_tokens": 4000,
+            "output_config": ["effort": "medium"],
+            "system": [system],
+            "messages": [message],
         ]
         return try? JSONSerialization.data(withJSONObject: body)
     }
@@ -1459,7 +1459,8 @@ enum AOClaude {
         }
         let blocks = object["content"] as? [[String: Any]] ?? []
         let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
-        return text.isEmpty ? (nil, "Empty reply") : (text, nil)
+        if text.isEmpty { return (nil, object["stop_reason"] as? String == "max_tokens" ? "Ran out of room before answering" : "Empty reply") }
+        return (text, nil)
     }
 
     /// Claude's own range: your lowest/highest settings (not widened by learning strength).

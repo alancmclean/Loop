@@ -196,6 +196,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
 
         onscreen = true
+        openSuggestionsIfAsked()
 
         deviceManager.analyticsServicesManager.didDisplayStatusScreen()
 
@@ -421,6 +422,43 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }()
     /// Kept while the app runs, so reopening the chat is instant.
     private var claudeChatModel: ClaudeChatModel?
+    /// A dot on the Claude button while a suggestion is waiting.
+    private lazy var claudeDot: UIView = {
+        let dot = UIView()
+        dot.backgroundColor = HomeTheme.coralUI
+        dot.layer.cornerRadius = 4
+        dot.isUserInteractionEnabled = false
+        dot.isHidden = true
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        claudeCircle.addSubview(dot)
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8),
+            dot.topAnchor.constraint(equalTo: claudeCircle.topAnchor, constant: 9),
+            dot.trailingAnchor.constraint(equalTo: claudeCircle.trailingAnchor, constant: -8)
+        ])
+        return dot
+    }()
+    private var suggestionObservers: Set<AnyCancellable> = []
+
+    private func observeSuggestions() {
+        guard suggestionObservers.isEmpty else { return }
+        AOOutlookCenter.shared.$state.receive(on: DispatchQueue.main).sink { [weak self] state in
+            guard let self else { return }
+            let waiting = AOOutlookCenter.shared.settings.isOn && state.suggestions.contains { $0.isOpen(at: Date()) }
+            self.claudeDot.isHidden = !waiting
+            self.claudeCircle.accessibilityValue = waiting ? NSLocalizedString("New suggestion", comment: "Claude button: a suggestion is waiting") : nil
+        }.store(in: &suggestionObservers)
+        NotificationCenter.default.publisher(for: .openClaudeSuggestions).receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.openSuggestionsIfAsked()
+        }.store(in: &suggestionObservers)
+    }
+
+    /// After a tap on a suggestion's notification. If something else is on screen, it waits until it closes.
+    private func openSuggestionsIfAsked() {
+        guard AOOutlookCenter.shared.wantsToOpen, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+        navigationController?.popToViewController(self, animated: false)
+        presentClaude()
+    }
 
     private lazy var actionBar: UIStackView = {
         let primary = UIStackView(arrangedSubviews: [carbsPill, bolusPill])
@@ -495,6 +533,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             actionBar.trailingAnchor.constraint(equalTo: tableView.frameLayoutGuide.trailingAnchor, constant: -20),
             bottom
         ])
+        observeSuggestions()
     }
 
     /// Keeps the bar above the home indicator and on top of the rows, and leaves room under
@@ -1941,11 +1980,14 @@ final class StatusTableViewController: LoopChartsTableViewController {
         navigationController?.pushViewController(controller, animated: true)
     }
 
+    /// Opens on Suggestions when there's a card to answer, otherwise on the chat.
     private func presentClaude() {
         guard let manager = AdaptiveOverrideManager.shared else { return }
+        AOOutlookCenter.shared.wantsToOpen = false
+        let hasCards = AOOutlookCenter.shared.settings.isOn && AOOutlookCenter.shared.state.suggestions.contains { $0.isOpen(at: Date()) }
         let model = claudeChatModel ?? ClaudeChatModel(manager: manager)
         claudeChatModel = model
-        let host = UIHostingController(rootView: ClaudeChatView(model: model, onClose: { [weak self] in
+        let host = UIHostingController(rootView: ClaudeChatView(model: model, tab: hasCards ? .suggestions : .chat, onClose: { [weak self] in
             self?.dismiss(animated: true)
         }))
         host.modalPresentationStyle = .pageSheet

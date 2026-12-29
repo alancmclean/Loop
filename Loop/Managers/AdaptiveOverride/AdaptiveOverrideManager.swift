@@ -90,6 +90,8 @@ final class AdaptiveOverrideManager {
     /// Daily learning reads 30 days of Health and can outlast the update that started it; this
     /// keeps a second one from starting while the first is still going.
     private var relearnStartedAt: Date?
+    /// "Ask Claude now": the next update asks whether or not there's a reason.
+    private var askClaudeAnyway = false
     private var lastHealthReadings: HealthReadings?
     private var physiologyCache: (fetchedAt: Date, hrv: [AOMetricSample], rhr: [AOMetricSample], temp: [AOMetricSample])?
 
@@ -119,7 +121,7 @@ final class AdaptiveOverrideManager {
         case suggestions, report, lastWeeklyAt, siteAlerts, remindedHabits, effectivenessNotes, lastSuggestedScale
         case todProfile, workoutHabits, workoutPrepUntil, typicalIOB, daySummaries
         case reportSettings, lastReportBoundary, motionSessions, usualBedtime
-        case claudeAnswer, claudeError, deepReduction, nightIncreasesReset
+        case claudeAnswer, claudeError, claudePace, deepReduction, nightIncreasesReset
         var full: String { "com.loopkit.Loop.AdaptiveOverride." + rawValue }
     }
 
@@ -432,6 +434,8 @@ final class AdaptiveOverrideManager {
         let myGeneration = generation
         runningSince = Date()
         defer { if generation == myGeneration { runningSince = nil } }
+        // Proactive suggestions keep their own pace; they never hold up or change an update.
+        Task { await AOOutlookCenter.shared.tick() }
         // Which step the update is on, so a failure can say what it was doing.
         var step = "starting"
 
@@ -672,10 +676,10 @@ final class AdaptiveOverrideManager {
                     claudeLine = "Your plan until \(until): \(AODecisionEngine.percent(answer.scale))" + (plan.reason.isEmpty ? "" : " — \(plan.reason)")
                 } else if let answer {
                     extras.append((reason: "Claude: \(answer.reason)", factor: answer.scale))
-                    claudeLine = "Claude (\(AOClaude.models.first { $0.id == answer.model }?.name ?? answer.model)) at \(DateFormatter.localizedString(from: answer.askedAt, dateStyle: .none, timeStyle: .short)): \(AODecisionEngine.percent(answer.scale)) — \(answer.reason)"
+                    claudeLine = "Claude (\(AOClaude.models.first { $0.id == answer.model }?.name ?? answer.model)) at \(DateFormatter.localizedString(from: answer.askedAt, dateStyle: .none, timeStyle: .short)): \(AODecisionEngine.percent(answer.scale)) — \(answer.reason) (until \(DateFormatter.localizedString(from: answer.askedAt.addingTimeInterval(AOClaudePacer.hold(answer)), dateStyle: .none, timeStyle: .short)), unless something changes)"
                 } else {
                     let why = healthStale ? "No activity data while the phone is locked, so Claude wasn't asked." : load(.claudeError, as: String.self) ?? "No answer yet"
-                    claudeLine = why + " Loop is easing back to your normal settings."
+                    claudeLine = why + (why.hasPrefix("Steady") ? " Insulin needs are at your normal settings." : " Loop is easing back to your normal settings.")
                 }
             }
 
@@ -912,15 +916,12 @@ final class AdaptiveOverrideManager {
 
     // MARK: - Claude
 
-    /// Claude's current answer: asked once per new CGM reading, reused until the next one,
-    /// nil when there's no key, Claude can't be reached, or the reply isn't usable.
+    /// Claude's current answer: asked when `AOClaudePacer` finds a reason to, kept for as long as it
+    /// stands. nil (100%) when all is steady, there's no key, or Claude couldn't be reached.
     private func claudeAnswer(now: Date, glucose: [AOGlucosePoint], doses: [AOInsulinDose], context: AOContext,
                               detected: Set<AOSignal>, otherAdjustments: [String], dayForecast: String?,
                               siteFailure: Bool, currentScale: Double, deepReductionMinutes: Double, config: AOConfig) async -> AOClaude.Answer? {
-        var answer = AOClaude.usable(load(.claudeAnswer, as: AOClaude.Answer.self), now: now)
-        if answer?.model != config.claudeModel { answer = nil }
         let newest = glucose.filter { $0.date <= now }.max { $0.date < $1.date }
-        guard AOClaude.needsCall(cached: answer, latestGlucose: newest?.date, model: config.claudeModel, now: now) else { return answer }
         guard let key = AOClaudeKeychain.apiKey, !key.isEmpty else {
             save("No Anthropic API key yet: add one in Adaptive Adjustments settings.", .claudeError)
             return nil
@@ -931,6 +932,40 @@ final class AdaptiveOverrideManager {
         }
 
         let hour = rules.calendar.component(.hour, from: now)
+        let onBoard = AOInsulinModel.onBoard(doses.filter { $0.start <= now }, at: now)
+        let forecast = await loopForecast(now: now)
+        let outing = await AOOutlookCenter.shared.outingForDecisions(now: now)
+
+        // Is there anything to ask? (On the phone, see AOClaudePacer.)
+        var pace = load(.claudePace, as: AOClaudePacer.State.self) ?? AOClaudePacer.State()
+        let cached = load(.claudeAnswer, as: AOClaude.Answer.self).flatMap { $0.model == config.claudeModel ? $0 : nil }
+        guard let moment = AOClaudeMoment(
+            now: now, glucose: glucose, forecast: forecast, insulinOnBoard: onBoard, typicalInsulinOnBoard: typicalIOB[hour],
+            lastManualBolus: doses.filter { $0.isBolus && $0.isManual && $0.start <= now }.map(\.start).max(), signals: Set(detected.map(\.displayName) + [outing?.signal].compactMap { $0 }),
+            siteProblem: siteFailure, stepsLastHour: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now, window: 3600),
+            calendar: rules.calendar) else { return nil }
+        let step: AOClaudePacer.Step = askClaudeAnyway ? .ask("you asked") : AOClaudePacer.step(moment, answer: cached, state: pace)
+        askClaudeAnyway = false
+        var why = ""
+        switch step {
+        case .hold: return cached
+        case .steady:
+            save(nil as AOClaude.Answer?, .claudeAnswer)
+            save("Steady, so Claude isn't needed" + (pace.lastAsk.map { " (last asked \(DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short)))" } ?? "") + ".", .claudeError)
+            return nil
+        case .wait:
+            save(nil as AOClaude.Answer?, .claudeAnswer)
+            if pace.failures == 0 { save("Claude was asked a moment ago.", .claudeError) }
+            return nil
+        case .ask(let reason): why = reason
+        }
+        log.default("Asking Claude: %{public}@", why)
+        pace.lastAsk = now
+        pace.moment = moment
+        pace.failures += 1   // until it answers
+        save(pace as AOClaudePacer.State?, .claudePace)
+        // If it can't be reached, the last answer stands a little past its time.
+        let fallback = cached.flatMap { now.timeIntervalSince($0.askedAt) < AOClaudePacer.hold($0) + AOClaudePacer.grace ? $0 : nil }
         let settings = loopManager.settings
         var target: ClosedRange<Double>?
         if let range = settings.glucoseTargetRangeSchedule?.quantityRange(at: now) {
@@ -948,10 +983,8 @@ final class AdaptiveOverrideManager {
             }
         }
         let carbs = (try? await historyCarbs(start: now.addingTimeInterval(-6 * 3600), end: now)) ?? []
-        let forecast = await loopForecast(now: now)
         let snapshot = AOClaude.Snapshot(
-            now: now, glucose: glucose, doses: doses, carbs: carbs,
-            insulinOnBoard: AOInsulinModel.onBoard(doses.filter { $0.start <= now }, at: now),
+            now: now, glucose: glucose, doses: doses, carbs: carbs, insulinOnBoard: onBoard,
             typicalInsulinOnBoard: typicalIOB[hour], isf: isf(at: now), basal: basal(at: now), target: target,
             range: AOClaude.range(config), currentScale: currentScale,
             activeSignals: detected.sorted().map(\.displayName), otherAdjustments: otherAdjustments,
@@ -960,22 +993,24 @@ final class AdaptiveOverrideManager {
             siteFailureSuspected: siteFailure, deepReductionMinutes: deepReductionMinutes,
             stepsLast2h: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now),
             lastNight: lastNight, forecast: forecast,
-            notes: decisionNotes(now: now),
+            notes: decisionNotes(now: now) + [outing?.note].compactMap { $0 },
             calendar: rules.calendar)
 
-        let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot),
+        let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot) + "\nAsked now because: \(why).",
                                     instructions: config.claudeInstructions, key: key)
         guard let text = reply.text else {
             save("Claude didn't answer (\(reply.error ?? "unknown error")).", .claudeError)
             log.error("Claude: %{public}@", reply.error ?? "no reply")
-            return answer
+            return fallback
         }
         guard let parsed = AOClaude.parse(text, range: AOClaude.range(config)) else {
             save("Claude's answer couldn't be used.", .claudeError)
             log.error("Claude reply not usable: %{public}@", String(text.prefix(300)))
-            return answer
+            return fallback
         }
-        let fresh = AOClaude.Answer(scale: parsed.scale, reason: parsed.reason, model: config.claudeModel, askedAt: now, glucoseDate: latest.date)
+        let fresh = AOClaude.Answer(scale: parsed.scale, reason: parsed.reason, model: config.claudeModel, askedAt: now, glucoseDate: latest.date, hold: parsed.hold)
+        pace.failures = 0
+        save(pace as AOClaudePacer.State?, .claudePace)
         AOAssistantStore.recordDecision(AOClaudeDecision(date: now, scale: parsed.scale, reason: parsed.reason, glucose: latest.mgdl, model: config.claudeModel))
         save(fresh as AOClaude.Answer?, .claudeAnswer)
         save(nil as String?, .claudeError)
@@ -1008,6 +1043,7 @@ final class AdaptiveOverrideManager {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let reply = AOClaude.replyText(data)
+            AOTokenBook.record(data, model: model, purpose: .decisions, hourCache: true)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 return (nil, reply.error ?? "HTTP \(http.statusCode)")
             }
@@ -1019,7 +1055,7 @@ final class AdaptiveOverrideManager {
 
     /// Asks Claude right away (settings screen "Test" button); returns what the status shows.
     func testClaude() async -> String {
-        save(nil as AOClaude.Answer?, .claudeAnswer)
+        askClaudeAnyway = true
         guard await update() else {
             return "An update is already running. Try again in a minute."
         }
@@ -1546,6 +1582,102 @@ enum AOTimeLimit {
 }
 
 
+// MARK: - Looking ahead (see AOOutlookCenter)
+
+extension AdaptiveOverrideManager {
+    func outlookBody(now: Date) async -> AOBodyNow {
+        let doses = ((try? await AOTimeLimit.run(seconds: 20) { [doseStore] () async throws -> [DoseEntry] in
+            try await doseStore.getDoses(start: now.addingTimeInterval(-8 * 3600), end: now)
+        }) ?? []).map(Self.dose)
+        let glucose = await outlookGlucose(from: now.addingTimeInterval(-3600), to: now)
+        let forecast: [AOGlucosePoint] = await AOTimeLimit.run(seconds: 15, fallback: []) { [weak self] () async -> [AOGlucosePoint] in
+            guard let self else { return [] }
+            return await self.loopForecast(now: now)
+        }
+        let current = loopManager.settings.scheduleOverride.flatMap { $0.hasFinished(relativeTo: now) ? nil : $0 }
+        let s = status
+        var body = AOBodyNow()
+        if let latest = glucose.last, now.timeIntervalSince(latest.date) <= 15 * 60 {
+            body.glucose = latest.mgdl
+            let half = latest.date.addingTimeInterval(-30 * 60)
+            body.change30 = glucose.last { $0.date <= half.addingTimeInterval(150) }.map { latest.mgdl - $0.mgdl }
+        }
+        body.insulinOnBoard = AOInsulinModel.onBoard(doses.filter { $0.start <= now }, at: now)
+        body.typicalInsulinOnBoard = outlookTypicalIOB(at: now)
+        body.forecast = AOClaude.forecastLine(forecast, now: now, format: AOOutlookPrompt.formatter(rules.calendar, "HH:mm"))
+        body.currentPercent = Int(((current?.settings.insulinNeedsScaleFactor ?? 1) * 100).rounded())
+        body.dayForecast = s.dayForecast
+        body.signals = s.activeSignals.map(\.displayName)
+        return body
+    }
+
+    private func outlookTypicalIOB(at now: Date) -> Double? { typicalIOB[rules.calendar.component(.hour, from: now)] }
+
+    func outlookGlucose(from start: Date, to end: Date) async -> [AOGlucosePoint] {
+        ((try? await AOTimeLimit.run(seconds: 20) { [glucoseStore] () async throws -> [StoredGlucoseSample] in
+            try await glucoseStore.getGlucoseSamples(start: start, end: end)
+        }) ?? []).map(Self.point).sorted { $0.date < $1.date }
+    }
+
+    func outlookActivity(now: Date) async -> AOActivityNow {
+        let dayStart = rules.calendar.startOfDay(for: now)
+        var activity = AOActivityNow()
+        let motionSamples: [AOMotionSample] = await AOTimeLimit.run(seconds: 15, fallback: []) { [motion] () async -> [AOMotionSample] in
+            await motion.samples(from: dayStart, to: now)
+        }
+        let live = AOMotionWorkoutDetector().sessions(from: motionSamples, now: now)
+        let health = (lastHealthReadings?.workouts ?? []).filter { $0.start >= dayStart }
+        activity.ridesToday = AOMotionWorkoutDetector.merge(health: health, motion: live).map { DateInterval(start: $0.start, end: max($0.end, $0.start)) }
+        if let last = live.last, now.timeIntervalSince(last.end) < 5 * 60 {
+            activity.moving = motionSamples.last { $0.kind != .other }?.kind == .cycling ? "cycling" : "running"
+        }
+        let today: Double? = await AOTimeLimit.run(seconds: 15, fallback: nil) { [weak self] () async -> Double? in
+            guard let self else { return nil }
+            return await self.pedometerSteps(from: dayStart, to: now)
+        }
+        let hour: Double? = await AOTimeLimit.run(seconds: 15, fallback: nil) { [weak self] () async -> Double? in
+            guard let self else { return nil }
+            return await self.pedometerSteps(from: now.addingTimeInterval(-3600), to: now)
+        }
+        activity.stepsToday = today.map { Int($0) }
+        activity.stepsLastHour = hour.map { Int($0) }
+        return activity
+    }
+
+    /// Usual meal and workout times the phone has learned, for the kind of day it is.
+    func outlookHabits(now: Date, allDays: Bool = false) -> [String] {
+        let weekend = rules.calendar.isDateInWeekend(now)
+        func percent(_ f: Double) -> String { "\(Int((f * 100).rounded()))% of days" }
+        func kind(_ isWeekend: Bool) -> String { isWeekend ? "weekends" : "weekdays" }
+        var lines = mealHabits.filter { allDays || $0.weekend == weekend }.map { "Usually eats around \($0.timeString) on \(kind($0.weekend)) (\(percent($0.frequency)))" }
+        lines += workoutHabits.filter { allDays || $0.weekend == weekend }.map {
+            "Often exercises around \(String(format: "%d:%02d", $0.minuteOfDay / 60, $0.minuteOfDay % 60)) on \(kind($0.weekend)) (\(percent($0.frequency)))"
+        }
+        return lines
+    }
+
+    /// Two weeks in a page: days, hourly medians, lows and highs, rides and steps. For the habit study.
+    func outlookHistory(now: Date, days: Int = 14) async -> String? {
+        let start = now.addingTimeInterval(-Double(days) * 86400)
+        let glucose: [AOGlucosePoint] = (try? await AOTimeLimit.run(seconds: 45) { [weak self] () async throws -> [AOGlucosePoint] in
+            try await self?.historyGlucose(start: start, end: now) ?? []
+        }) ?? []
+        guard glucose.count >= 288 * 3 else { return nil }
+        var lines = [await assistantHistory(days: days)]
+        lines += AOHabitStudy.episodes(glucose, calendar: rules.calendar)
+        let f = AOOutlookPrompt.formatter(rules.calendar, "EEE MM-dd")
+        let moves = daySummaries.filter { $0.day >= start }.sorted { $0.day < $1.day }.map { d -> String in
+            var parts: [String] = []
+            if d.morningRide { parts.append("morning ride") }
+            if let m = d.afternoonRideMinute { parts.append(String(format: "ride at %d:%02d", m / 60, m % 60)) }
+            if let steps = d.steps { parts.append("\(Int(steps)) steps") }
+            return f.string(from: d.day) + ": " + (parts.isEmpty ? "no activity data" : parts.joined(separator: ", "))
+        }
+        if !moves.isEmpty { lines.append("Activity by day:\n" + moves.joined(separator: "\n")) }
+        return lines.joined(separator: "\n")
+    }
+}
+
 // MARK: - Claude chat
 
 extension AdaptiveOverrideManager: AOAssistantHost {
@@ -1587,6 +1719,7 @@ extension AdaptiveOverrideManager: AOAssistantHost {
         if let until = workoutPrepUntil, until > now {
             lines.append("Workout soon is on until \(AOAssistantAction.time(until, now: now, calendar: rules.calendar)).")
         }
+        if let ahead = await AOOutlookCenter.shared.chatText(now: now) { lines.append(ahead) }
         return lines.joined(separator: "\n")
     }
 
@@ -1596,7 +1729,7 @@ extension AdaptiveOverrideManager: AOAssistantHost {
         let algorithm = OrefDosingSettings.isActive ? "OpenAPS dosing" : "Loop dosing"
         return "\(algorithm); Adaptive Adjustments \(c.enabled ? "on" : "off")"
             + (c.enabled ? (c.mode == .automatic ? ", Automatic (applies changes)" : ", Suggest mode (notifications only, nothing applied)") : "")
-            + "; Claude 5-minute decisions \(c.useClaude ? "on" : "off"); limits \(AODecisionEngine.percent(r.lowerBound))–\(AODecisionEngine.percent(r.upperBound))."
+            + "; Claude automatic decisions \(c.useClaude ? "on" : "off"); limits \(AODecisionEngine.percent(r.lowerBound))–\(AODecisionEngine.percent(r.upperBound))."
     }
 
     func assistantHistory(days: Int) async -> String {

@@ -65,6 +65,12 @@
 	<string>Camera is used to scan barcodes of devices.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID is used to authenticate insulin bolus and to save changes to therapy settings.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>If you turn it on, upcoming events are used to suggest insulin changes before they happen. Loop never changes your calendar.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>If you turn it on, arriving at or leaving places like home, work or a gym is used to suggest insulin changes in time. Your location stays on this phone.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>If you turn it on, places like home, work or a gym are used to suggest insulin changes in time. Your location stays on this phone.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Motion activity (cycling and running) is used by Adaptive Adjustments to detect exercise while it is happening and reduce insulin.</string>
 	<key>NSHealthShareUsageDescription</key>

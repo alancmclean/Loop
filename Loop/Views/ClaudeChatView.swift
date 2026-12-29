@@ -3,7 +3,7 @@
 //  Loop
 //
 //  Opened from the Claude button on the home screen: a conversation with Claude about dosing
-//  (with memory and actions you confirm), and the log of its 5-minute decisions.
+//  (with memory and actions you confirm), and the log of its automatic decisions.
 //
 
 import SwiftUI
@@ -58,7 +58,11 @@ final class ClaudeChatModel: ObservableObject {
         let model = manager.config.claudeModel
         Task {
             let turn = await AOAssistantEngine.run(log: snapshot, host: manager, model: model,
-                                                   send: AOAssistantEngine.urlSessionSend(key: key))
+                                                   send: { body in
+                let reply = try await AOAssistantEngine.urlSessionSend(key: key)(body)
+                AOTokenBook.record(reply, model: model, purpose: .chat)
+                return reply
+            })
             log.messages += turn.messages
             log.actions += turn.actions
             log.save()
@@ -166,17 +170,24 @@ struct ClaudeChatView: View {
     @ObservedObject var model: ClaudeChatModel
     var onClose: () -> Void
 
-    enum Tab: Hashable { case chat, decisions }
-    @State private var tab: Tab = .chat
+    enum Tab: Hashable { case suggestions, chat, decisions }
+    @State private var tab: Tab
     @State private var draft = ""
     @State private var showingMemory = false
     @State private var confirmingClear = false
     @FocusState private var composerFocused: Bool
 
+    init(model: ClaudeChatModel, tab: Tab = .chat, onClose: @escaping () -> Void) {
+        self.model = model
+        self.onClose = onClose
+        _tab = State(initialValue: tab)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("", selection: $tab) {
+                    Text("Suggestions").tag(Tab.suggestions)
                     Text("Chat").tag(Tab.chat)
                     Text("Decisions").tag(Tab.decisions)
                 }
@@ -184,10 +195,10 @@ struct ClaudeChatView: View {
                 .padding(.horizontal, HomeLayout.edge)
                 .padding(.vertical, 8)
 
-                if tab == .chat {
-                    chat
-                } else {
-                    ClaudeDecisionsList(model: model)
+                switch tab {
+                case .suggestions: ClaudeSuggestionsView()
+                case .chat: chat
+                case .decisions: ClaudeDecisionsList(model: model)
                 }
             }
             .background(HomeTheme.ground.ignoresSafeArea())
@@ -218,6 +229,7 @@ struct ClaudeChatView: View {
         }
         .onAppear { model.load() }
         .onReceive(NotificationCenter.default.publisher(for: .adaptiveOverrideStatusDidChange)) { _ in model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .openClaudeSuggestions)) { _ in tab = .suggestions }
     }
 
     // MARK: Chat
@@ -465,7 +477,7 @@ struct ClaudeActionCard: View {
     }
 }
 
-/// What Adaptive Adjustments is doing, plans you confirmed, and Claude's 5-minute decisions.
+/// What Adaptive Adjustments is doing, plans you confirmed, and Claude's automatic decisions.
 struct ClaudeDecisionsList: View {
     @ObservedObject var model: ClaudeChatModel
 
@@ -574,7 +586,7 @@ struct ClaudeMemoryView: View {
                             }
                     }
                 } footer: {
-                    Text("Claude uses these notes in every chat and in its 5-minute decisions. Swipe left to forget one.")
+                    Text("Claude uses these notes in every chat and in its automatic decisions. Swipe left to forget one.")
                 }
             }
             .navigationTitle("Memory")

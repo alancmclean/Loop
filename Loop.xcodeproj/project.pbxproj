@@ -80,6 +80,12 @@
 		A1C0DE0612F000001000B658 /* ClaudeInstructionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0622F000001000B658 /* ClaudeInstructionsView.swift */; };
 		A1C0DE0712F000001000B658 /* AOAssistant.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0722F000001000B658 /* AOAssistant.swift */; };
 		A1C0DE0812F000001000B658 /* ClaudeChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0822F000001000B658 /* ClaudeChatView.swift */; };
+		A1C0DE0912F000001000B658 /* AOOutlook.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0922F000001000B658 /* AOOutlook.swift */; };
+		A1C0DE0F12F000001000B658 /* AOMoments.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0F22F000001000B658 /* AOMoments.swift */; };
+		A1C0DE0E12F000001000B658 /* AOClaudePacing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0E22F000001000B658 /* AOClaudePacing.swift */; };
+		A1C0DE0A12F000001000B658 /* AOOutlookSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0A22F000001000B658 /* AOOutlookSources.swift */; };
+		A1C0DE0B12F000001000B658 /* AOOutlookCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0B22F000001000B658 /* AOOutlookCenter.swift */; };
+		A1C0DE0C12F000001000B658 /* ClaudeSuggestionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0C22F000001000B658 /* ClaudeSuggestionsView.swift */; };
 		1DDE274024AEA4F200796622 /* NotificationsCriticalAlertPermissionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DA46B5F2492E2E300D71A63 /* NotificationsCriticalAlertPermissionsView.swift */; };
 		1DFE9E172447B6270082C280 /* UserNotificationAlertSchedulerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DFE9E162447B6270082C280 /* UserNotificationAlertSchedulerTests.swift */; };
 		3ED3198A2EB659E600820BCF /* GlucoseLiveActivityConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ED319882EB659E600820BCF /* GlucoseLiveActivityConfiguration.swift */; };
@@ -610,6 +616,7 @@
 		A1F0C0DE5C4E11F0B0000001 /* HomeScreenshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5C4E11F0B0000002 /* HomeScreenshotTests.swift */; };
 		A1F0C0DE5C4E11F0B00000A1 /* HomeStatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5C4E11F0B00000A2 /* HomeStatsTests.swift */; };
 		A1C0DE0512F000001000B658 /* FoodPurchasesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0522F000001000B658 /* FoodPurchasesTests.swift */; };
+		A1C0DE0D12F000001000B658 /* AOOutlookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0D22F000001000B658 /* AOOutlookTests.swift */; };
 		E9C58A7C24DB529A00487A17 /* momentum_effect_bouncing.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7724DB529A00487A17 /* momentum_effect_bouncing.json */; };
 		E9C58A7D24DB529A00487A17 /* basal_profile.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7824DB529A00487A17 /* basal_profile.json */; };
 		E9C58A7E24DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json in Resources */ = {isa = PBXBuildFile; fileRef = E9C58A7924DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json */; };
@@ -843,6 +850,12 @@
 		A1C0DE0622F000001000B658 /* ClaudeInstructionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeInstructionsView.swift; sourceTree = "<group>"; };
 		A1C0DE0722F000001000B658 /* AOAssistant.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOAssistant.swift; sourceTree = "<group>"; };
 		A1C0DE0822F000001000B658 /* ClaudeChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeChatView.swift; sourceTree = "<group>"; };
+		A1C0DE0922F000001000B658 /* AOOutlook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOOutlook.swift; sourceTree = "<group>"; };
+		A1C0DE0F22F000001000B658 /* AOMoments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOMoments.swift; sourceTree = "<group>"; };
+		A1C0DE0E22F000001000B658 /* AOClaudePacing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOClaudePacing.swift; sourceTree = "<group>"; };
+		A1C0DE0A22F000001000B658 /* AOOutlookSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOOutlookSources.swift; sourceTree = "<group>"; };
+		A1C0DE0B22F000001000B658 /* AOOutlookCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveOverride/AOOutlookCenter.swift; sourceTree = "<group>"; };
+		A1C0DE0C22F000001000B658 /* ClaudeSuggestionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeSuggestionsView.swift; sourceTree = "<group>"; };
 		1DFE9E162447B6270082C280 /* UserNotificationAlertSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserNotificationAlertSchedulerTests.swift; sourceTree = "<group>"; };
 		3ED319862EB659E600820BCF /* BasalViewActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BasalViewActivity.swift; sourceTree = "<group>"; };
 		3ED319872EB659E600820BCF /* ChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartView.swift; sourceTree = "<group>"; };
@@ -1452,6 +1465,7 @@
 		A1F0C0DE5C4E11F0B0000002 /* HomeScreenshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreenshotTests.swift; sourceTree = "<group>"; };
 		A1F0C0DE5C4E11F0B00000A2 /* HomeStatsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeStatsTests.swift; sourceTree = "<group>"; };
 		A1C0DE0522F000001000B658 /* FoodPurchasesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodPurchasesTests.swift; sourceTree = "<group>"; };
+		A1C0DE0D22F000001000B658 /* AOOutlookTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AOOutlookTests.swift; sourceTree = "<group>"; };
 		E9C58A7724DB529A00487A17 /* momentum_effect_bouncing.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = momentum_effect_bouncing.json; sourceTree = "<group>"; };
 		E9C58A7824DB529A00487A17 /* basal_profile.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = basal_profile.json; sourceTree = "<group>"; };
 		E9C58A7924DB529A00487A17 /* dynamic_glucose_effect_partially_observed.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = dynamic_glucose_effect_partially_observed.json; sourceTree = "<group>"; };
@@ -1623,6 +1637,7 @@
 				A1F0C0DE5C4E11F0B0000002 /* HomeScreenshotTests.swift */,
 				A1F0C0DE5C4E11F0B00000A2 /* HomeStatsTests.swift */,
 				A1C0DE0522F000001000B658 /* FoodPurchasesTests.swift */,
+				A1C0DE0D22F000001000B658 /* AOOutlookTests.swift */,
 				E950CA9029002D9000B5B692 /* LoopDataManagerDosingTests.swift */,
 				E9B3552C293592B40076AB04 /* MealDetectionManagerTests.swift */,
 				1D70C40026EC0F9D00C62570 /* SupportManagerTests.swift */,
@@ -2059,6 +2074,7 @@
 				A1C0DE0422F000001000B658 /* FoodPurchasesView.swift */,
 				A1C0DE0622F000001000B658 /* ClaudeInstructionsView.swift */,
 				A1C0DE0822F000001000B658 /* ClaudeChatView.swift */,
+				A1C0DE0C22F000001000B658 /* ClaudeSuggestionsView.swift */,
 				DDC389FB2A2BC6670066E2E8 /* SettingsView+algorithmExperimentsSection.swift */,
 				C1DE5D22251BFC4D00439E49 /* SimpleBolusView.swift */,
 				43F64DD81D9C92C900D24DC6 /* TitleSubtitleTableViewCell.swift */,
@@ -2099,6 +2115,11 @@
 				43C094491CACCC73001F6403 /* NotificationManager.swift */,
 				A1C0DE0322F000001000B658 /* FoodPurchases.swift */,
 				A1C0DE0722F000001000B658 /* AOAssistant.swift */,
+				A1C0DE0922F000001000B658 /* AOOutlook.swift */,
+				A1C0DE0F22F000001000B658 /* AOMoments.swift */,
+				A1C0DE0E22F000001000B658 /* AOClaudePacing.swift */,
+				A1C0DE0A22F000001000B658 /* AOOutlookSources.swift */,
+				A1C0DE0B22F000001000B658 /* AOOutlookCenter.swift */,
 				A97F250725E056D500F0EE19 /* OnboardingManager.swift */,
 				432E73CA1D24B3D6009AD15D /* RemoteDataServicesManager.swift */,
 				B4D904402AA8989100CBD826 /* StatefulPluginManager.swift */,
@@ -3624,6 +3645,12 @@
 				A1C0DE0612F000001000B658 /* ClaudeInstructionsView.swift in Sources */,
 				A1C0DE0712F000001000B658 /* AOAssistant.swift in Sources */,
 				A1C0DE0812F000001000B658 /* ClaudeChatView.swift in Sources */,
+				A1C0DE0912F000001000B658 /* AOOutlook.swift in Sources */,
+				A1C0DE0F12F000001000B658 /* AOMoments.swift in Sources */,
+				A1C0DE0E12F000001000B658 /* AOClaudePacing.swift in Sources */,
+				A1C0DE0A12F000001000B658 /* AOOutlookSources.swift in Sources */,
+				A1C0DE0B12F000001000B658 /* AOOutlookCenter.swift in Sources */,
+				A1C0DE0C12F000001000B658 /* ClaudeSuggestionsView.swift in Sources */,
 				A9B607B0247F000F00792BE4 /* UserNotifications+Loop.swift in Sources */,
 				84AB0A833008A62400A13446 /* SceneDelegate.swift in Sources */,
 				43F89CA322BDFBBD006BB54E /* UIActivityIndicatorView.swift in Sources */,
@@ -3859,6 +3886,7 @@
 				A1F0C0DE5C4E11F0B0000001 /* HomeScreenshotTests.swift in Sources */,
 				A1F0C0DE5C4E11F0B00000A1 /* HomeStatsTests.swift in Sources */,
 				A1C0DE0512F000001000B658 /* FoodPurchasesTests.swift in Sources */,
+				A1C0DE0D12F000001000B658 /* AOOutlookTests.swift in Sources */,
 				E98A55F324EDD9530008715D /* MockSettingsStore.swift in Sources */,
 				C165756F2534C468004AE16E /* SimpleBolusViewModelTests.swift in Sources */,
 				A96DAC2A2838EF8A00D94E38 /* DiagnosticLogTests.swift in Sources */,
