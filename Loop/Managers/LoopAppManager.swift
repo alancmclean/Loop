@@ -606,6 +606,15 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
             return
         }
 
+        if AOOutlookCenter.handles(response) {
+            let id = response.notification.request.identifier, action = response.actionIdentifier
+            Task { @MainActor in
+                await AOOutlookCenter.shared.handle(requestID: id, action: action)
+                completionHandler()
+            }
+            return
+        }
+
         switch response.actionIdentifier {
         case NotificationManager.Action.retryBolus.rawValue:
             if  let units = response.notification.request.content.userInfo[LoopNotificationUserInfoKey.bolusAmount.rawValue] as? Double,

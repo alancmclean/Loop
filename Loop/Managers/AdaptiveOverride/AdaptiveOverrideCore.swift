@@ -1441,12 +1441,20 @@ enum AOClaude {
     }
 
     /// Request body for the Messages API.
+    ///
+    /// Current models reason before they answer, and that counts toward `max_tokens`: with the old
+    /// limit of 300 the reasoning could use all of it and leave no answer. Low effort keeps it short.
+    /// The instructions are cached for an hour, since a 5-minute cache lapses between 5-minute calls.
     static func requestBody(model: String, user: String, instructions: String? = nil) -> Data? {
+        let cache: [String: Any] = ["type": "ephemeral", "ttl": "1h"]
+        let system: [String: Any] = ["type": "text", "text": systemPrompt(instructions), "cache_control": cache]
+        let message: [String: Any] = ["role": "user", "content": user]
         let body: [String: Any] = [
             "model": model,
-            "max_tokens": 300,
-            "system": [["type": "text", "text": systemPrompt(instructions), "cache_control": ["type": "ephemeral"]]],
-            "messages": [["role": "user", "content": user]],
+            "max_tokens": 3000,
+            "output_config": ["effort": "low"],
+            "system": [system],
+            "messages": [message],
         ]
         return try? JSONSerialization.data(withJSONObject: body)
     }
@@ -1459,7 +1467,8 @@ enum AOClaude {
         }
         let blocks = object["content"] as? [[String: Any]] ?? []
         let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
-        return text.isEmpty ? (nil, "Empty reply") : (text, nil)
+        if text.isEmpty { return (nil, object["stop_reason"] as? String == "max_tokens" ? "Ran out of room before answering" : "Empty reply") }
+        return (text, nil)
     }
 
     /// Claude's own range: your lowest/highest settings (not widened by learning strength).

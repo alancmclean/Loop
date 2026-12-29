@@ -584,7 +584,7 @@ enum AOAssistantRequest {
         let live: [String: Any] = ["type": "text", "text": context]
         let body: [String: Any] = [
             "model": model,
-            "max_tokens": 1500,
+            "max_tokens": 8000,   // includes the model's reasoning
             "system": [cached, live],
             "tools": AOAssistantPrompt.tools,
             "messages": messages,
@@ -638,7 +638,10 @@ enum AOAssistantEngine {
             turn.messages.append(reply)
 
             let uses = blocks.filter { $0["type"]?.stringValue == "tool_use" }
-            guard (object["stop_reason"] as? String) == "tool_use", !uses.isEmpty else { return turn }
+            guard (object["stop_reason"] as? String) == "tool_use", !uses.isEmpty else {
+                if reply.text.isEmpty { turn.error = "The answer was cut off. Try again, or ask for something shorter." }
+                return turn
+            }
 
             var results: [AOJSON] = []
             for use in uses {
