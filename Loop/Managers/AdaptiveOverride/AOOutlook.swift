@@ -174,6 +174,8 @@ struct AOOutlookInput {
     var range: ClosedRange<Double> = 0.8...1.2
     /// Sources that are switched off or not connected, so Claude doesn't read silence as "nothing planned".
     var missing: [String] = []
+    /// How his phone writes a time, so cards do too.
+    var timeExample = "17:45"
 }
 
 // MARK: - Has anything changed? (on the phone, free)
@@ -620,7 +622,7 @@ enum AOOutlookPrompt {
 
     static func user(_ i: AOOutlookInput) -> String {
         let full = formatter(i.calendar, "yyyy-MM-dd HH:mm"), day = formatter(i.calendar, "EEEE"), time = formatter(i.calendar, "EEE HH:mm")
-        var lines = ["Now: \(full.string(from: i.now)), \(day.string(from: i.now)). Percent allowed: \(Int((i.range.lowerBound * 100).rounded())) to \(Int((i.range.upperBound * 100).rounded()))."]
+        var lines = ["Now: \(full.string(from: i.now)), \(day.string(from: i.now)). In title, why, event and evidence write times like \(i.timeExample). Percent allowed: \(Int((i.range.lowerBound * 100).rounded())) to \(Int((i.range.upperBound * 100).rounded()))."]
 
         lines.append("\nCalendar, next 36 h:")
         let events = i.events.filter { $0.end > i.now && $0.start < i.now.addingTimeInterval(36 * 3600) }.sorted { $0.start < $1.start }.prefix(20)

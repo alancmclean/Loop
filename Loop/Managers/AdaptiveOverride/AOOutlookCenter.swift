@@ -252,6 +252,7 @@ final class AOOutlookCenter: ObservableObject {
         input.memory = manager.assistantMemory().map(\.text)
         input.plans = manager.assistantPlans()
         input.suggestions = state.suggestions
+        input.timeExample = DateFormatter.localizedString(from: calendar.startOfDay(for: now).addingTimeInterval(17.75 * 3600), dateStyle: .none, timeStyle: .short)
         input.range = AOOutlookParser.range(manager.assistantRange())
         return input
     }

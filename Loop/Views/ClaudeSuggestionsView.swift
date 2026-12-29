@@ -203,9 +203,6 @@ struct SuggestionTimeline: View {
         context.fill(Path(roundedRect: block, cornerRadius: 7), with: .linearGradient(
             Gradient(colors: [card.tint.opacity(0.18), card.tint.opacity(0.42)]),
             startPoint: CGPoint(x: 0, y: base), endPoint: CGPoint(x: 0, y: level)))
-        if block.width > 40, block.height > 18 {
-            context.draw(Text("\(card.percent)%").font(HomeType.font(.label)).foregroundColor(HomeTheme.ink), at: CGPoint(x: block.midX, y: block.midY))
-        }
 
         // When it's felt.
         var curve = Path()
@@ -403,7 +400,7 @@ struct OutingPatternRow: View {
                 .frame(width: 34, height: 34).background(Circle().fill(HomeTheme.chipNeutral))
             VStack(alignment: .leading, spacing: 2) {
                 Text(pattern.kind.name).homeStyle(.body).foregroundColor(HomeTheme.ink)
-                Text("\(pattern.count)×, peaks \(AOOutingLog.hours(pattern.peakAfter)) in").homeStyle(.label).foregroundColor(HomeTheme.muted)
+                Text("\(pattern.count)×, peaks \(AOOutingLog.hours(pattern.peakAfter)) in").homeStyle(.label).foregroundColor(HomeTheme.muted).lineLimit(1).minimumScaleFactor(0.85)
             }
             Spacer(minLength: 8)
             Canvas { context, size in
@@ -415,7 +412,7 @@ struct OutingPatternRow: View {
                 p.addCurve(to: CGPoint(x: size.width - 2, y: floor - 2), control1: CGPoint(x: peak + (size.width - peak) * 0.4, y: top), control2: CGPoint(x: peak + (size.width - peak) * 0.6, y: floor - 2))
                 context.stroke(p, with: .color(tint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
             }
-            .frame(width: 64, height: 30)
+            .frame(width: 52, height: 28)
             Text("\(pattern.rise >= 0 ? "+" : "")\(Int(pattern.rise.rounded()))").font(HomeType.font(.rowValue)).foregroundColor(tint).monospacedDigit()
                 .frame(minWidth: 40, alignment: .trailing)
         }
@@ -441,7 +438,7 @@ struct SuggestionDayRibbon: View {
             Canvas { context, size in
                 let span: TimeInterval = 12 * 3600
                 func x(_ d: Date) -> CGFloat { size.width * CGFloat(min(max(d.timeIntervalSince(now) / span, 0), 1)) }
-                let y: CGFloat = 20
+                let y: CGFloat = 8
                 context.fill(Path(roundedRect: CGRect(x: 0, y: y - 3, width: size.width, height: 6), cornerRadius: 3), with: .color(HomeTheme.chipNeutral))
                 for c in cards where c.kind == .adjust && c.end > now && c.start < now.addingTimeInterval(span) {
                     let r = CGRect(x: x(c.start), y: y - 5, width: max(x(c.end) - x(c.start), 10), height: 10)
@@ -466,10 +463,10 @@ struct SuggestionDayRibbon: View {
                     let label = context.resolve(Text(hour.formatted(.dateTime.hour())).font(HomeType.font(.caption)).foregroundColor(HomeTheme.muted))
                     let w = label.measure(in: CGSize(width: 80, height: 16)).width
                     let left = min(max(x(hour) - w / 2, 0), size.width - w)
-                    context.draw(label, in: CGRect(x: left, y: 36, width: w, height: 16))
+                    context.draw(label, in: CGRect(x: left, y: 23, width: w, height: 16))
                 }
             }
-            .frame(height: 54)
+            .frame(height: 41)
             if coming.isEmpty {
                 Text("Nothing in your calendar for the next 12 hours").homeStyle(.label).foregroundColor(HomeTheme.muted)
             } else {

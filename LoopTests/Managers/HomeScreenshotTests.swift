@@ -74,13 +74,13 @@ final class HomeScreenshotTests: XCTestCase {
                         start: at(start), end: at(end), scale: scale, confidence: confidence, evidence: evidence, createdAt: at(15), status: status, outcome: outcome)
         }
         let cards = [
-            card("ride", .exercise, "Ease off before your ride home", "You usually leave around 17:45 on office days. Starting now means the insulin has faded by the time you're pedalling.",
+            card("ride", .exercise, "Ease off before your ride home", "You usually leave around 5:45 PM on office days. Starting now means the insulin has faded by the time you're pedalling.",
                  event: "Ride home", 17.75, 18.3, start: 16.4, end: 18.3, scale: 0.7,
-                 evidence: [.init(source: .location, text: "At Work since 8:50"), .init(source: .activity, text: "Rode in this morning"), .init(source: .habit, text: "Rides home at 17:45")]),
+                 evidence: [.init(source: .location, text: "At Work since 8:50 AM"), .init(source: .activity, text: "Rode in this morning"), .init(source: .habit, text: "Rides home at 5:45 PM")]),
             card("dinner", .stress, "Late workshop, lots of sitting", "Three hours of sitting has pushed you up on past workshop days. A little more insulin early keeps it flat.",
-                 event: "Planning workshop", 19, 21.5, start: 18.5, end: 21, scale: 1.1, confidence: .low, evidence: [.init(source: .calendar, text: "Workshop 19:00–21:30")]),
-            card("lilia", .meal, "Bolus early for Lilia", "Your table is at 21:45. Bolusing 15 to 20 minutes before you eat takes the edge off a pasta spike.",
-                 event: "Dinner at Lilia", 21.75, 23, start: 21.4, end: 21.65, scale: 1, kind: .reminder, confidence: .medium, evidence: [.init(source: .email, text: "Resy: Lilia, 21:45")]),
+                 event: "Planning workshop", 19, 21.5, start: 18.5, end: 21, scale: 1.1, confidence: .low, evidence: [.init(source: .calendar, text: "Workshop 7:00–9:30 PM")]),
+            card("lilia", .meal, "Bolus early for Lilia", "Your table is at 9:45 PM. Bolusing 15 to 20 minutes before you eat takes the edge off a pasta spike.",
+                 event: "Dinner at Lilia", 21.75, 23, start: 21.4, end: 21.65, scale: 1, kind: .reminder, confidence: .medium, evidence: [.init(source: .email, text: "Resy: Lilia, 9:45 PM")]),
             card("flight", .travel, "Flight to Chicago", "", event: "Flight", 23.2, 25, start: 22, end: 25, scale: 1.1, status: .accepted),
             card("yesterday", .exercise, "Morning ride", "", event: "Ride", -16, -15, start: -17, end: -15, scale: 0.65, status: .accepted, outcome: .init(low: 84, high: 152, shareAbove180: 0)),
         ]
@@ -92,7 +92,7 @@ final class HomeScreenshotTests: XCTestCase {
                 now: at(15.33), cards: cards, events: events, facts: ["Rides home around 17:45 on office days"],
                 outing: AOOuting(id: "o", kind: .cafe, name: "Devoción", start: at(15), end: at(16), sources: [.location]),
                 patterns: [.init(kind: .cinema, count: 3, rise: 74, peakAfter: 110, over180: 2, under70: 0), .init(kind: .bar, count: 4, rise: 22, peakAfter: 60, over180: 0, under70: 3)],
-                status: "Last look 15:20, because of a new part of the day. Kept until something changes.", usage: "6 of 18 looks today, 27k tokens, 1¢",
+                status: "Last look 3:20 PM, because of a new part of the day. Kept until something changes.", usage: "6 of 18 looks today, 27k tokens, 1¢",
                 connected: [("calendar", true), ("envelope.fill", false), ("mappin.and.ellipse", true), ("figure.walk", true)])
                 .padding(16)
                 .frame(width: 393)
