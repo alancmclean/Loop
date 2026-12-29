@@ -79,7 +79,6 @@ final class AOOutlookCenter: ObservableObject {
     private var calendarChanges: NSObjectProtocol?
     /// Kept so iOS tells us when the calendar changes.
     private let eventStore = EKEventStore()
-    private var mailCount = 0
     private let log = OSLog(category: "AOOutlookCenter")
     private var manager: AdaptiveOverrideManager? { AdaptiveOverrideManager.shared }
     private var calendar: Calendar { .current }
@@ -214,7 +213,6 @@ final class AOOutlookCenter: ObservableObject {
         if AOGmailSource.isConnected {
             let mail = await AOGmailSource.shared.hints(now: now)
             input.mail = mail.hints
-            mailCount = mail.hints.count
             if mailError != mail.error { mailError = mail.error }
             let connected = AOGmailSource.isConnected
             if connected != isGmailConnected { isGmailConnected = connected }

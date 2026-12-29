@@ -591,6 +591,7 @@ struct SuggestionsContent: View {
     }
 }
 
+@MainActor
 struct ClaudeSuggestionsView: View {
     @ObservedObject private var center = AOOutlookCenter.shared
     @State private var showingSettings = false
@@ -663,6 +664,7 @@ enum SuggestionUsage {
 
 // MARK: - Settings
 
+@MainActor
 struct ClaudeSuggestionsSettings: View {
     @ObservedObject private var center = AOOutlookCenter.shared
     @Environment(\.dismiss) private var dismiss
@@ -672,12 +674,8 @@ struct ClaudeSuggestionsSettings: View {
         NavigationStack {
             List {
                 Section {
-                    source("Calendar", "calendar", on: center.settings.calendar && AOCalendarSource.isAuthorized) { on in
-                        if on { Task { if await !center.connectCalendar() { blocked = "Calendars" } } } else { center.update { $0.calendar = false } }
-                    }
-                    source("Location", "mappin.and.ellipse", on: center.settings.location && center.location.isAuthorized) { on in
-                        if on { if !center.connectLocation() { blocked = "Location" } } else { center.update { $0.location = false } }
-                    }
+                    source("Calendar", "calendar", on: center.settings.calendar && AOCalendarSource.isAuthorized, set: setCalendar)
+                    source("Location", "mappin.and.ellipse", on: center.settings.location && center.location.isAuthorized, set: setLocation)
                     source("Movement", "figure.walk", on: center.settings.activity) { on in center.update { $0.activity = on } }
                     NavigationLink { GmailSetupView() } label: {
                         HStack {
@@ -730,6 +728,20 @@ struct ClaudeSuggestionsSettings: View {
         }
     }
 
+    private func setCalendar(_ on: Bool) {
+        guard on else { return center.update { $0.calendar = false } }
+        Task {
+            let allowed = await center.connectCalendar()
+            if !allowed { blocked = "Calendar" }
+        }
+    }
+
+    private func setLocation(_ on: Bool) {
+        guard on else { return center.update { $0.location = false } }
+        let mayAsk = center.connectLocation()
+        if !mayAsk { blocked = "Location" }
+    }
+
     private var usage: some View {
         let ledger = AOTokenBook.ledger, now = Date()
         return Section {
@@ -759,6 +771,7 @@ struct ClaudeSuggestionsSettings: View {
 }
 
 /// Google only lets apps read Gmail through a registered client, so this uses one of your own.
+@MainActor
 struct GmailSetupView: View {
     @ObservedObject private var center = AOOutlookCenter.shared
     @State private var clientID = AOGmailSource.clientID ?? ""

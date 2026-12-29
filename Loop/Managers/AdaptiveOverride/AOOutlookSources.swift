@@ -245,7 +245,6 @@ actor AOGmailSource {
 
     private var cache = AOFileStore.load("ClaudeMail", as: Cache.self) ?? Cache()
     private var access: (token: String, expires: Date)?
-    private let log = OSLog(category: "AOGmailSource")
 
     static let checkEvery: TimeInterval = 30 * 60
 
@@ -271,7 +270,7 @@ actor AOGmailSource {
     @MainActor private static var session: ASWebAuthenticationSession?
     @MainActor private static let presenter = Presenter()
 
-    private final class Presenter: NSObject, ASWebAuthenticationPresentationContextProviding {
+    @MainActor private final class Presenter: NSObject, ASWebAuthenticationPresentationContextProviding {
         func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             return scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? ASPresentationAnchor()
@@ -491,7 +490,7 @@ enum AOFileStore {
     }
 
     static func save<T: Encodable>(_ value: T, _ name: String) {
-        guard var url = url(name), let data = try? JSONEncoder().encode(value) else { return }
+        guard var url = Self.url(name), let data = try? JSONEncoder().encode(value) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         var values = URLResourceValues()
