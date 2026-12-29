@@ -435,4 +435,110 @@ final class AOOutlookTests: XCTestCase {
         XCTAssertLessThanOrEqual(day, 32)
         print("calls in a day:", day)
     }
+
+    // MARK: Outings
+
+    private func outing(_ id: String, _ kind: AOOutingKind, _ start: Double, _ end: Double, _ source: AOOuting.Source, name: String? = nil) -> AOOuting {
+        AOOuting(id: id, kind: kind, name: name, start: at(start), end: at(end), sources: [source])
+    }
+
+    func testAMovieNightIsPutTogetherFromTicketAndPlace() throws {
+        // The ticket is known all day; at 19:10 he arrives, and the map says "restaurant" (next door).
+        let ticket = outing("mail-1", .cinema, 19.5, 22, .email, name: "Dune, AMC Lincoln Square")
+        var log = AOOutingLog.merge([ticket], into: [], now: at(18))
+        log = AOOutingLog.merge([ticket, outing("visit-1", .restaurant, 19.17, 20.67, .location, name: "Shake Shack (restaurant)")], into: log, now: at(19.4))
+        XCTAssertEqual(log.count, 1)
+        XCTAssertEqual(log[0].kind, .cinema)
+        XCTAssertEqual(log[0].name, "Dune, AMC Lincoln Square")
+        XCTAssertEqual(log[0].start, at(19.17))
+        XCTAssertEqual(log[0].sources, [.email, .location])
+        XCTAssertEqual(AOOutingLog.current(log, now: at(19.4), locationKnown: true)?.kind, .cinema)
+        // Leaving at 22:20 updates the same entry; going to a bar after is another outing.
+        log = AOOutingLog.merge([ticket, outing("visit-1", .restaurant, 19.17, 22.33, .location), outing("visit-2", .bar, 22.5, 24, .location)], into: log, now: at(23))
+        XCTAssertEqual(log.map(\.kind), [.cinema, .bar])
+        XCTAssertEqual(log[0].end, at(22.33))
+        // The other way round: there first, ticket found later.
+        let late = AOOutingLog.merge([ticket], into: AOOutingLog.merge([outing("visit-1", .restaurant, 19.17, 22.33, .location, name: "Shake Shack")], into: [], now: at(23)), now: at(23))
+        XCTAssertEqual(late.count, 1)
+        XCTAssertEqual(late[0].kind, .cinema)
+        XCTAssertEqual(late[0].start, at(19.17))
+        // A ticket he didn't use isn't where he is, when his location is known.
+        XCTAssertNil(AOOutingLog.current([ticket], now: at(20), locationKnown: true))
+        XCTAssertNotNil(AOOutingLog.current([ticket], now: at(20), locationKnown: false))
+    }
+
+    func testWhatOutingsDoToGlucose() throws {
+        // 120 at the start, up to 214 about 1 h 50 min in, down to 96.
+        func glucose(_ peak: Double) -> [AOGlucosePoint] {
+            (0...66).map { i in
+                let t = Double(i) / 12
+                let g = t <= 1.83 ? 120 + (peak - 120) * t / 1.83 : max(96, peak - (t - 1.83) * 60)
+                return AOGlucosePoint(date: at(19.5 + t), mgdl: g)
+            }
+        }
+        var movie = outing("a", .cinema, 19.5, 22, .email)
+        XCTAssertEqual(movie.responseEnd, at(25))
+        let r = try XCTUnwrap(AOOutingLog.response(glucose(214), start: movie.start, end: movie.responseEnd))
+        XCTAssertEqual(r.start, 120)
+        XCTAssertEqual(r.peak, 214, accuracy: 3)
+        XCTAssertEqual(r.peakAfter, 110, accuracy: 6)
+        XCTAssertEqual(r.lowAfter, 96)
+        XCTAssertNil(AOOutingLog.response(Array(glucose(214).prefix(30)), start: movie.start, end: movie.responseEnd))   // half the readings missing
+        movie.response = r
+        var second = outing("b", .cinema, 40, 42, .email)
+        second.response = AOOutingLog.response(glucose(160), start: movie.start, end: movie.responseEnd)
+        let p = try XCTUnwrap(AOOutingLog.patterns([movie, second, outing("c", .bar, 60, 61, .calendar)]).first)
+        XCTAssertEqual(AOOutingLog.patterns([movie, second]).count, 1)
+        XCTAssertEqual(p.count, 2)
+        XCTAssertEqual(p.over180, 1)
+        XCTAssertTrue(AOOutingLog.line(p).hasPrefix("Movies (2 times): glucose rose 6"), AOOutingLog.line(p))
+    }
+
+    func testTicketsAreReadOnThePhone() throws {
+        let movie = #"""
+        <html><script type="application/ld+json">[{"@context":"http://schema.org","@type":"EventReservation","reservationNumber":"X1",
+        "reservationFor":{"@type":"ScreeningEvent","name":"Dune: Part Three","startDate":"2026-12-28T19:30:00-05:00","location":{"@type":"MovieTheater","name":"AMC Lincoln Square 13"}}}]</script>Thanks!</html>
+        """#
+        let m = try XCTUnwrap(AOMailEvent.parse(html: movie, calendar: utc))
+        XCTAssertEqual(m.kind, .cinema)
+        XCTAssertEqual(m.start, at(24.5))
+        XCTAssertEqual(m.place, "AMC Lincoln Square 13")
+        let dinner = #"<script type='application/ld+json'>{"@type":"FoodEstablishmentReservation","startTime":"2026-12-28T20:00","reservationFor":{"@type":"FoodEstablishment","name":"Lilia"}}</script>"#
+        let d = try XCTUnwrap(AOMailEvent.parse(html: dinner, calendar: utc))
+        XCTAssertEqual(d.kind, .restaurant)
+        XCTAssertEqual(d.start, at(20))   // no zone: local time
+        XCTAssertEqual(d.place, "Lilia")
+        XCTAssertNil(AOMailEvent.parse(html: #"<script type="application/ld+json">{"@type":"Order","orderDate":"2026-12-28T10:00:00Z"}</script>"#, calendar: utc))
+        XCTAssertNil(AOMailEvent.parse(html: "<p>No data, just text at 7:30 PM</p>", calendar: utc))
+        XCTAssertNil(AOMailEvent.parse(html: #"<script type="application/ld+json">{broken"#, calendar: utc))
+    }
+
+    func testATicketBoughtWeeksAgoShowsUpOnTheDay() {
+        var ticket = AOMailHint(id: "t", from: "AMC Theatres", subject: "Your tickets: Dune", snippet: "Order total $24.50 Tax $1.90", date: at(9, day: 1))
+        XCTAssertTrue(AOMailFilter.isPlan(subject: ticket.subject, snippet: ticket.snippet))   // a receipt's tax isn't a tax letter
+        XCTAssertFalse(AOMailFilter.isPlan(subject: "Your tax return is ready to book", snippet: ""))
+        XCTAssertTrue(AOMailFilter.hints([ticket], now: at(12)).isEmpty)
+        ticket.eventStart = at(19.5)
+        ticket.venue = "Dune, AMC Lincoln Square"
+        XCTAssertEqual(AOMailFilter.hints([ticket], now: at(12)).count, 1)
+        XCTAssertTrue(AOMailFilter.hints([ticket], now: at(12, day: 20)).isEmpty)              // not a week early
+        var i = input(19.6)
+        i.mail = [ticket]
+        i.outing = outing("o", .cinema, 19.2, 22, .location, name: "Dune, AMC Lincoln Square")
+        i.patterns = ["Movies (3 times): glucose rose 74, peaking 1 h 50 min in; over 180 in 2; under 70 afterwards in 0."]
+        let text = AOOutlookPrompt.user(i)
+        XCTAssertTrue(text.contains("[for 2026-12-28 19:30 at Dune, AMC Lincoln Square] AMC Theatres"), text)
+        XCTAssertTrue(text.contains("Outing now: at the movies (Dune, AMC Lincoln Square)"), text)
+        XCTAssertTrue(text.contains("Movies (3 times): glucose rose 74"))
+        XCTAssertTrue(AOOutlookFingerprint(i).strong.contains("outing:cinema:o"))
+    }
+
+    func testKindsComeFromWholeWords() {
+        XCTAssertEqual(AOOutingKind.inferred(from: "Movie with Sam"), .cinema)
+        XCTAssertEqual(AOOutingKind.inferred(from: "Dinner @ Lilia"), .restaurant)
+        XCTAssertEqual(AOOutingKind.inferred(from: "Flight to Chicago"), .flight)
+        XCTAssertEqual(AOOutingKind.inferred(from: "Drinks, maybe"), .bar)
+        XCTAssertNil(AOOutingKind.inferred(from: "Barbara 1:1"))
+        XCTAssertNil(AOOutingKind.inferred(from: "Design review"))
+    }
 }

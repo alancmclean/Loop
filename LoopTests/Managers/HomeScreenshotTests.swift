@@ -90,6 +90,8 @@ final class HomeScreenshotTests: XCTestCase {
         for (name, scheme) in [("05-suggestions-light", ColorScheme.light), ("06-suggestions-dark", ColorScheme.dark)] {
             let content = SuggestionsContent(
                 now: at(15.33), cards: cards, events: events, facts: ["Rides home around 17:45 on office days"],
+                outing: AOOuting(id: "o", kind: .cafe, name: "Devoción", start: at(15), end: at(16), sources: [.location]),
+                patterns: [.init(kind: .cinema, count: 3, rise: 74, peakAfter: 110, over180: 2, under70: 0), .init(kind: .bar, count: 4, rise: 22, peakAfter: 60, over180: 0, under70: 3)],
                 status: "Last look 15:20, because of a new part of the day. Kept until something changes.", usage: "6 of 18 looks today, 27k tokens, 1¢",
                 connected: [("calendar", true), ("envelope.fill", false), ("mappin.and.ellipse", true), ("figure.walk", true)])
                 .padding(16)

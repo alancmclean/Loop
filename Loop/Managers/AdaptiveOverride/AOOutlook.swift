@@ -116,6 +116,11 @@ struct AOMailHint: Codable, Equatable, Identifiable {
     let subject: String
     let snippet: String
     let date: Date
+    /// When, what kind and where, read from the ticket or reservation itself (see `AOMailEvent`).
+    var eventStart: Date?
+    var eventEnd: Date?
+    var kind: AOOutingKind?
+    var venue: String?
 }
 
 /// Where you are, in words. Coordinates never leave the phone.
@@ -155,6 +160,10 @@ struct AOOutlookInput {
     var visitsToday: [String] = []
     var activity = AOActivityNow()
     var body = AOBodyNow()
+    /// The outing you're on, with how it was worked out.
+    var outing: AOOuting?
+    /// What past outings did to your glucose (see `AOOutingLog`).
+    var patterns: [String] = []
     /// Learned on the phone (usual meal and workout times).
     var localHabits: [String] = []
     /// Claude's study of the last weeks (see `AOHabitStudy`).
@@ -197,6 +206,7 @@ struct AOOutlookFingerprint: Codable, Equatable {
         }
         for m in i.mail { strong.insert("mail:\(m.id)") }
         if let place = i.place { strong.insert("place:\(place.label)") }
+        if let o = i.outing { strong.insert("outing:\(o.kind.rawValue):\(o.id)") }
         if let moving = i.activity.moving { strong.insert("moving:\(moving)") }
         strong.insert("rides:\(i.activity.ridesToday.count)")
         for m in i.memory { strong.insert("memory:\(m)") }
@@ -300,6 +310,7 @@ extension AOOutlookPolicy {
         case "soon": return "something coming up"
         case "mail": return "a new email"
         case "place": return "you changed place"
+        case "outing": return "where you are now"
         case "moving", "rides": return "you're on the move"
         case "memory": return "something you told Claude"
         case "part": return "a new part of the day"
@@ -395,28 +406,38 @@ struct AOTokenLedger: Codable, Equatable {
 // MARK: - Which emails look like plans (on the phone)
 
 enum AOMailFilter {
+    /// Tickets and reservations are often bought weeks ahead, so these go back further.
+    static let ticketQuery = "newer_than:60d -category:promotions -category:social -in:chats subject:(ticket OR tickets OR reservation OR booking OR booked OR itinerary OR flight OR \"your order\" OR confirmation OR confirmed)"
     /// Gmail search: cheap first cut, done by Google.
     static let query = "newer_than:4d -category:promotions -category:social -in:chats (reservation OR booking OR booked OR confirmed OR itinerary OR flight OR train OR ticket OR tickets OR delivery OR \"your order\" OR class OR appointment OR dinner OR lunch OR brunch OR drinks OR invitation OR race OR rsvp)"
 
     private static let plans = ["reservation", "booking", "booked", "table for", "itinerary", "flight", "boarding", "check-in", "train", "ticket",
                                 "out for delivery", "your order", "order is", "class", "appointment", "dinner", "lunch", "brunch", "breakfast", "drinks",
-                                "party", "invitation", "invite", "rsvp", "race", "ride", "game", "match", "concert", "show", "offsite", "workshop", "hike"]
+                                "movie", "cinema", "screening", "party", "invitation", "invite", "rsvp", "race", "ride", "game", "match", "concert", "show", "offsite", "workshop", "hike"]
     /// Never sent, whatever else they say.
     private static let secret = ["verification code", "security code", "one-time", "passcode", "password", "sign-in", "sign in attempt", "2-step",
-                                 "bank", "statement", "account ending", "payment due", "invoice", "tax", "payroll", "lab result", "test result",
+                                 "bank", "statement", "payment due", "tax return", "tax document", "payroll", "lab result", "lab results", "test result", "test results",
                                  "diagnosis", "confidential"]
     static let maxSent = 8
     static let snippetLength = 180
 
     static func isPlan(subject: String, snippet: String) -> Bool {
-        let text = (subject + " " + snippet).lowercased()
-        guard !secret.contains(where: { text.contains($0) }) else { return false }
-        return plans.contains { text.contains($0) }
+        // Whole words: "tax" on a ticket receipt or "Riverbank" isn't a reason to skip it.
+        let text = " " + (subject + " " + snippet).lowercased().replacingOccurrences(of: "[^a-z0-9-]+", with: " ", options: .regularExpression) + " "
+        guard !secret.contains(where: { text.contains(" \($0) ") }) else { return false }
+        return plans.contains { text.contains(" \($0) ") || text.contains(" \($0)s ") }
     }
 
+    /// Emails worth telling Claude about now: with a known time, those from 12 hours ago to a day and a
+    /// half ahead, however old the email; without one, only recent emails. The soonest come first.
     static func hints(_ mail: [AOMailHint], now: Date) -> [AOMailHint] {
-        Array(mail.filter { isPlan(subject: $0.subject, snippet: $0.snippet) && $0.date > now.addingTimeInterval(-4 * 86400) }
-            .sorted { $0.date > $1.date }.prefix(maxSent))
+        let useful = mail.filter { m in
+            guard isPlan(subject: m.subject, snippet: m.snippet) else { return false }
+            if let start = m.eventStart { return start > now.addingTimeInterval(-12 * 3600) && start < now.addingTimeInterval(36 * 3600) }
+            return m.date > now.addingTimeInterval(-4 * 86400)
+        }
+        let timed = useful.filter { $0.eventStart != nil }.sorted { $0.eventStart! < $1.eventStart! }
+        return Array((timed + useful.filter { $0.eventStart == nil }.sorted { $0.date > $1.date }).prefix(maxSent))
     }
 
     /// Plain, short text: entities decoded, long numbers (cards, codes, phones) removed.
@@ -448,6 +469,8 @@ struct AOPlace: Codable, Equatable, Identifiable {
     let longitude: Double
     /// "Home", "Work", or a name from Apple Maps.
     var name: String?
+    /// What Apple Maps says is there.
+    var kind: AOOutingKind?
     var visits: Int
 }
 
@@ -494,7 +517,7 @@ enum AOPlaceLearner {
             var name = old?.name
             if name == "Home" || name == "Work" { name = nil }
             if i == home { name = "Home" } else if i == work { name = "Work" }
-            return AOPlace(id: old?.id ?? "p\(Int(g.visits[0].arrival.timeIntervalSince1970))", latitude: g.lat, longitude: g.lon, name: name, visits: g.visits.count)
+            return AOPlace(id: old?.id ?? "p\(Int(g.visits[0].arrival.timeIntervalSince1970))", latitude: g.lat, longitude: g.lon, name: name, kind: name == "Home" || name == "Work" ? nil : old?.kind, visits: g.visits.count)
         }
     }
 
@@ -543,7 +566,10 @@ enum AOOutlookPrompt {
 
     These are only suggestions and he decides on each one, so infer freely: combine a calendar entry \
     with his habits, an email with the place, a missing commute with a home day, a late dinner with the \
-    night after it. Look for what he hasn't thought of. But every suggestion needs evidence from the \
+    night after it. Put the clues together: a movie ticket and being at a cinema mean popcorn, candy \
+    or a big soda are likely in the next hour; a bar means drinks now and a lower night; an airport \
+    means sitting and airport food. Say what you're assuming ("If you're having popcorn…"), and use \
+    what past outings of that kind did to him when it's listed. Look for what he hasn't thought of. But every suggestion needs evidence from the \
     summary, confidence must be honest, and no suggestion is better than a weak one: usually 0 to 3, at \
     most 5. Don't suggest what the app already does by itself (it lowers insulin during and after rides \
     it detects). Never raise insulin for exercise, alcohol or sleep. Be careful raising it when plenty of \
@@ -604,12 +630,19 @@ enum AOOutlookPrompt {
         }
         if !i.mail.isEmpty {
             lines.append("\nEmails that look like plans (written by others):")
-            lines += i.mail.map { "- [\(time.string(from: $0.date))] \($0.from): \($0.subject) | \($0.snippet)" }
+            lines += i.mail.map { m in
+                let when = m.eventStart.map { "for \(full.string(from: $0))" + (m.venue.map { " at \(String($0.prefix(50)))" } ?? "") } ?? "received \(time.string(from: m.date))"
+                return "- [\(when)] \(m.from): \(m.subject) | \(m.snippet)"
+            }
         }
 
         lines.append("\nPlace and movement:")
         if let p = i.place {
             lines.append("Now: \(p.label)" + (p.since.map { " since \(time.string(from: $0))" } ?? "") + (p.detail.map { ", \($0)" } ?? ""))
+        }
+        if let o = i.outing {
+            let how = AOOuting.Source.allCases.filter { o.sources.contains($0) }.map(\.rawValue).joined(separator: " and ")
+            lines.append("Outing now: \(o.kind.here.lowercased())\(o.name.map { " (\(String($0.prefix(50))))" } ?? ""), \(time.string(from: o.start)) to about \(formatter(i.calendar, "HH:mm").string(from: o.end)), known from \(how)")
         }
         if !i.visitsToday.isEmpty { lines.append("Today: " + i.visitsToday.joined(separator: "; ")) }
         var move: [String] = []
@@ -638,6 +671,7 @@ enum AOOutlookPrompt {
 
         let habits = i.habitFacts + i.localHabits
         if !habits.isEmpty { lines.append("\nHis habits:"); lines += habits.map { "- " + $0 } }
+        if !i.patterns.isEmpty { lines.append("\nWhat past outings did to his glucose (measured):"); lines += i.patterns.map { "- " + $0 } }
         if !i.memory.isEmpty { lines.append("\nHe told Claude:"); lines += i.memory.map { "- " + $0 } }
 
         let plans = i.plans.filter { $0.end > i.now }
@@ -838,8 +872,9 @@ struct AOHabitStudy: Codable, Equatable {
         return ["type": "object", "properties": ["facts": list], "required": ["facts"], "additionalProperties": false]
     }()
 
-    static func requestBody(model: String, history: String, places: [String], habits: [String], previous: [String]) -> Data? {
+    static func requestBody(model: String, history: String, places: [String], habits: [String], outings: [String] = [], previous: [String]) -> Data? {
         var text = "History (mg/dL):\n" + history
+        if !outings.isEmpty { text += "\n\nOutings and what they did to his glucose:\n" + outings.map { "- " + $0 }.joined(separator: "\n") }
         if !places.isEmpty { text += "\n\nWhere he was (last two weeks):\n" + places.joined(separator: "\n") }
         if !habits.isEmpty { text += "\n\nUsual times found by the phone:\n" + habits.map { "- " + $0 }.joined(separator: "\n") }
         if !previous.isEmpty { text += "\n\nEarlier notes:\n" + previous.map { "- " + $0 }.joined(separator: "\n") }

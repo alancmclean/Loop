@@ -31,13 +31,13 @@ enum AOCalendarSource {
         (try? await EKEventStore().requestFullAccessToEvents()) ?? false
     }
 
-    /// Events from an hour ago to `hours` ahead. Skips birthdays, holidays, declined and cancelled ones.
-    static func events(now: Date, hours: Double) -> [AOUpcomingEvent] {
+    /// Events from an hour (or `back`) ago to `hours` ahead. Skips birthdays, holidays, declined and cancelled ones.
+    static func events(now: Date, hours: Double, back: TimeInterval = 3600) -> [AOUpcomingEvent] {
         guard isAuthorized else { return [] }
         let store = EKEventStore()
         let calendars = store.calendars(for: .event).filter { $0.type != .birthday && $0.type != .subscription }
         guard !calendars.isEmpty else { return [] }
-        let predicate = store.predicateForEvents(withStart: now.addingTimeInterval(-3600), end: now.addingTimeInterval(hours * 3600), calendars: calendars)
+        let predicate = store.predicateForEvents(withStart: now.addingTimeInterval(-back), end: now.addingTimeInterval(hours * 3600), calendars: calendars)
         var seen = Set<String>()
         return store.events(matching: predicate).compactMap { e -> AOUpcomingEvent? in
             guard e.status != .canceled, let start = e.startDate, let end = e.endDate else { return nil }
@@ -72,6 +72,8 @@ final class AOLocationSource: NSObject, CLLocationManagerDelegate {
     private var manager: CLLocationManager?
     private var isMonitoring = false
     private var isNaming = false
+    /// What tickets and the calendar say you should be at now: picks the cinema over the restaurant next door.
+    var expected: () -> AOOutingKind? = { nil }
     var onChange: () -> Void = {}
     var onAuthorization: () -> Void = {}
 
@@ -146,6 +148,18 @@ final class AOLocationSource: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    /// Visits to places of a kind that counts as an outing, since `start`.
+    func outings(since start: Date, now: Date) -> [AOOuting] {
+        state.visits.filter { ($0.departure ?? now) > start }.compactMap { v in
+            guard let near = AOPlaceLearner.nearest(state.places, latitude: v.latitude, longitude: v.longitude), near.meters <= AOPlaceLearner.radius,
+                  let kind = near.place.kind else { return nil }
+            // Ten minutes at least: walking past a bar isn't an outing.
+            guard (v.departure ?? now).timeIntervalSince(v.arrival) >= 10 * 60 else { return nil }
+            let end = v.departure ?? max(v.arrival.addingTimeInterval(kind.usualLength), now.addingTimeInterval(20 * 60))
+            return AOOuting(id: "visit-\(Int(v.arrival.timeIntervalSince1970))", kind: kind, name: near.place.name, start: v.arrival, end: end, sources: [.location])
+        }
+    }
+
     // MARK: CLLocationManagerDelegate
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -205,22 +219,27 @@ final class AOLocationSource: NSObject, CLLocationManagerDelegate {
         isNaming = true
         defer { isNaming = false }
         let center = CLLocationCoordinate2D(latitude: near.place.latitude, longitude: near.place.longitude)
-        let request = MKLocalPointsOfInterestRequest(center: center, radius: 70)
-        let kinds: [(MKPointOfInterestCategory, String)] = [
-            (.restaurant, "restaurant"), (.cafe, "café"), (.bakery, "bakery"), (.brewery, "brewery"), (.winery, "winery"), (.nightlife, "bar"),
-            (.fitnessCenter, "gym"), (.airport, "airport"), (.publicTransport, "station"), (.stadium, "stadium"), (.theater, "theater"),
-            (.movieTheater, "cinema"), (.hospital, "hospital"), (.hotel, "hotel"), (.foodMarket, "food shop"), (.park, "park"), (.beach, "beach"),
+        let request = MKLocalPointsOfInterestRequest(center: center, radius: 120)
+        let kinds: [(MKPointOfInterestCategory, String, AOOutingKind?)] = [
+            (.restaurant, "restaurant", .restaurant), (.cafe, "café", .cafe), (.bakery, "bakery", .cafe), (.brewery, "brewery", .bar), (.winery, "winery", .bar),
+            (.nightlife, "bar", .bar), (.fitnessCenter, "gym", .gym), (.airport, "airport", .flight), (.publicTransport, "station", nil), (.stadium, "stadium", .stadium),
+            (.theater, "theater", .show), (.movieTheater, "cinema", .cinema), (.hospital, "hospital", nil), (.hotel, "hotel", .hotel), (.foodMarket, "food shop", nil),
+            (.park, "park", .park), (.beach, "beach", .beach),
         ]
         request.pointOfInterestFilter = MKPointOfInterestFilter(including: kinds.map(\.0))
         guard let response = try? await MKLocalSearch(request: request).start() else { return }   // offline: tried again at the next visit
         let here = CLLocation(latitude: center.latitude, longitude: center.longitude)
-        let best = response.mapItems.min { a, b in
-            (a.placemark.location?.distance(from: here) ?? .infinity) < (b.placemark.location?.distance(from: here) ?? .infinity)
-        }
+        func meters(_ item: MKMapItem) -> Double { item.placemark.location?.distance(from: here) ?? .infinity }
+        func entry(_ item: MKMapItem) -> (MKPointOfInterestCategory, String, AOOutingKind?)? { kinds.first { $0.0 == item.pointOfInterestCategory } }
+        let nearest = response.mapItems.sorted { meters($0) < meters($1) }
+        let wanted = expected()
+        let match = wanted.flatMap { kind in nearest.first { entry($0)?.2 == kind } }
+        let best = match ?? nearest.first { meters($0) <= 70 }
         state.lookedUp.insert(near.place.id)
         if let best, let i = state.places.firstIndex(where: { $0.id == near.place.id }) {
-            let kind = kinds.first { $0.0 == best.pointOfInterestCategory }?.1
-            state.places[i].name = [best.name, kind.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")
+            let what = entry(best)
+            state.places[i].name = [best.name, what.map { "(\($0.1))" }].compactMap { $0 }.joined(separator: " ")
+            state.places[i].kind = what?.2
             onChange()
         }
         AOFileStore.save(state, "ClaudePlaces")
@@ -231,7 +250,8 @@ final class AOLocationSource: NSObject, CLLocationManagerDelegate {
 
 /// Signs in with your own Google OAuth client (an iOS client in a "Personal" Google Cloud project), so
 /// no one else is involved: tokens stay in this phone's Keychain. Only messages matching
-/// `AOMailFilter.query` are looked at, and only their sender, subject and preview line.
+/// `AOMailFilter`'s searches are looked at. Claude gets their sender, subject and preview line, plus the
+/// event's name, time and place when a ticket carries them; the email's text never leaves the phone.
 actor AOGmailSource {
     static let shared = AOGmailSource()
     static let scope = "https://www.googleapis.com/auth/gmail.readonly"
@@ -241,6 +261,26 @@ actor AOGmailSource {
         var seen: [String: Date] = [:]
         var hints: [AOMailHint] = []
         var checkedAt: Date?
+        var ticketsAt: Date?
+    }
+
+    /// Outings with a ticket or reservation, past (up to two months) and coming.
+    func outings() -> [AOOuting] {
+        cache.hints.compactMap { h in
+            guard let start = h.eventStart, let kind = h.kind else { return nil }
+            return AOOuting(id: "mail-" + h.id, kind: kind, name: h.venue, start: start, end: h.eventEnd ?? start.addingTimeInterval(kind.usualLength), sources: [.email])
+        }
+    }
+
+    /// The HTML part of a message, wherever it's nested.
+    private static func html(_ part: [String: Any]) -> String? {
+        if part["mimeType"] as? String == "text/html", let data = (part["body"] as? [String: Any])?["data"] as? String {
+            var b = data.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            while b.count % 4 != 0 { b += "=" }
+            return Data(base64Encoded: b).map { String(decoding: $0, as: UTF8.self) }
+        }
+        for child in part["parts"] as? [[String: Any]] ?? [] { if let found = html(child) { return found } }
+        return nil
     }
 
     private var cache = AOFileStore.load("ClaudeMail", as: Cache.self) ?? Cache()
@@ -413,12 +453,18 @@ actor AOGmailSource {
         case .failure(let error): return (current, error.message)
         case .success(let t): bearer = t
         }
-        var c = URLComponents(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages")!
-        c.queryItems = [URLQueryItem(name: "q", value: AOMailFilter.query), URLQueryItem(name: "maxResults", value: "25")]
-        guard let list = await get(c.url, bearer) else { return (current, "Gmail couldn't be reached.") }
-        if let error = list["error"] as? [String: Any] { return (current, (error["message"] as? String) ?? "Gmail refused the request.") }
+        var ids: [String] = []
+        // The long look back for tickets is only needed once in a while; new ones are in the recent search too.
+        let isDue = cache.ticketsAt.map { now.timeIntervalSince($0) > 12 * 3600 } ?? true
+        for (query, count) in [(AOMailFilter.query, "25")] + (isDue ? [(AOMailFilter.ticketQuery, "60")] : []) {
+            var c = URLComponents(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages")!
+            c.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "maxResults", value: count)]
+            guard let list = await get(c.url, bearer) else { return (current, "Gmail couldn't be reached.") }
+            if let error = list["error"] as? [String: Any] { return (current, (error["message"] as? String) ?? "Gmail refused the request.") }
+            ids += (list["messages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        }
         cache.checkedAt = now
-        let ids = (list["messages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        if isDue { cache.ticketsAt = now }
         for id in ids where cache.seen[id] == nil {
             let fields = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&fields=id,snippet,internalDate,payload/headers"
             guard let message = await get(URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(id)?\(fields)"), bearer),
@@ -431,10 +477,21 @@ actor AOGmailSource {
             // "Resy <hello@resy.com>" → "Resy"
             let from = AOMailFilter.clean(header("from").components(separatedBy: "<")[0].replacingOccurrences(of: "\"", with: ""), limit: 40)
             let ms = (message["internalDate"] as? String).flatMap(Double.init) ?? now.timeIntervalSince1970 * 1000
-            cache.hints.append(AOMailHint(id: id, from: from, subject: subject, snippet: snippet, date: Date(timeIntervalSince1970: ms / 1000)))
+            var hint = AOMailHint(id: id, from: from, subject: subject, snippet: snippet, date: Date(timeIntervalSince1970: ms / 1000))
+            // The time and place, from the ticket's own data. Read here and thrown away.
+            if let full = await get(URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(id)?format=full&fields=payload"), bearer),
+               let payload = full["payload"] as? [String: Any], let html = Self.html(payload), let event = AOMailEvent.parse(html: html, calendar: .current) {
+                hint.eventStart = event.start
+                hint.eventEnd = event.end
+                hint.venue = [event.name, event.place].compactMap { $0 }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                    .joined(separator: ", ").nilIfEmpty.map { AOMailFilter.clean($0, limit: 60) }
+                hint.kind = event.kind
+            }
+            hint.kind = hint.kind ?? AOOutingKind.inferred(from: from + " " + subject)
+            cache.hints.append(hint)
         }
-        cache.seen = cache.seen.filter { $0.value > now.addingTimeInterval(-10 * 86400) }
-        cache.hints = Array(cache.hints.filter { $0.date > now.addingTimeInterval(-5 * 86400) }.suffix(40))
+        cache.seen = cache.seen.filter { $0.value > now.addingTimeInterval(-70 * 86400) }
+        cache.hints = Array(cache.hints.filter { ($0.eventStart ?? $0.date) > now.addingTimeInterval(-60 * 86400) }.suffix(150))
         AOFileStore.save(cache, "ClaudeMail")
         return (AOMailFilter.hints(cache.hints, now: now), nil)
     }
@@ -446,6 +503,10 @@ actor AOGmailSource {
         guard let (data, _) = try? await URLSession.shared.data(for: r) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// The Google sign-in, kept like the Anthropic key: this phone only, readable after the first unlock.

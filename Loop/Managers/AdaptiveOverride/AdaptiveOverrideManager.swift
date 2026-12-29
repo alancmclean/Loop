@@ -934,13 +934,14 @@ final class AdaptiveOverrideManager {
         let hour = rules.calendar.component(.hour, from: now)
         let onBoard = AOInsulinModel.onBoard(doses.filter { $0.start <= now }, at: now)
         let forecast = await loopForecast(now: now)
+        let outing = await AOOutlookCenter.shared.outingForDecisions(now: now)
 
         // Is there anything to ask? (On the phone, see AOClaudePacer.)
         var pace = load(.claudePace, as: AOClaudePacer.State.self) ?? AOClaudePacer.State()
         let cached = load(.claudeAnswer, as: AOClaude.Answer.self).flatMap { $0.model == config.claudeModel ? $0 : nil }
         guard let moment = AOClaudeMoment(
             now: now, glucose: glucose, forecast: forecast, insulinOnBoard: onBoard, typicalInsulinOnBoard: typicalIOB[hour],
-            lastManualBolus: doses.filter { $0.isBolus && $0.isManual && $0.start <= now }.map(\.start).max(), signals: Set(detected.map(\.displayName)),
+            lastManualBolus: doses.filter { $0.isBolus && $0.isManual && $0.start <= now }.map(\.start).max(), signals: Set(detected.map(\.displayName) + [outing?.signal].compactMap { $0 }),
             siteProblem: siteFailure, stepsLastHour: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now, window: 3600),
             calendar: rules.calendar) else { return nil }
         let step: AOClaudePacer.Step = askClaudeAnyway ? .ask("you asked") : AOClaudePacer.step(moment, answer: cached, state: pace)
@@ -992,7 +993,7 @@ final class AdaptiveOverrideManager {
             siteFailureSuspected: siteFailure, deepReductionMinutes: deepReductionMinutes,
             stepsLast2h: context.steps.isEmpty ? nil : AOSignalRules.steps(in: context.steps, before: now),
             lastNight: lastNight, forecast: forecast,
-            notes: decisionNotes(now: now),
+            notes: decisionNotes(now: now) + [outing?.note].compactMap { $0 },
             calendar: rules.calendar)
 
         let reply = await askClaude(model: config.claudeModel, prompt: AOClaude.userPrompt(snapshot) + "\nAsked now because: \(why).",

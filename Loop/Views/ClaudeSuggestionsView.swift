@@ -393,6 +393,37 @@ struct SuggestionOutcomeRow: View {
     }
 }
 
+/// What a kind of outing usually does: a little curve from the start, up to the usual rise and back.
+struct OutingPatternRow: View {
+    let pattern: AOOutingLog.Pattern
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: pattern.kind.symbol).font(.system(size: 14, weight: .semibold)).foregroundColor(HomeTheme.ink)
+                .frame(width: 34, height: 34).background(Circle().fill(HomeTheme.chipNeutral))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pattern.kind.name).homeStyle(.body).foregroundColor(HomeTheme.ink)
+                Text("\(pattern.count)×, peaks \(AOOutingLog.hours(pattern.peakAfter)) in").homeStyle(.label).foregroundColor(HomeTheme.muted)
+            }
+            Spacer(minLength: 8)
+            Canvas { context, size in
+                let tall = min(max(pattern.rise / 120, 0.08), 1), peak = size.width * CGFloat(min(max(pattern.peakAfter / 300, 0.2), 0.8))
+                let floor = size.height - 3, top = floor - (size.height - 6) * CGFloat(tall)
+                var p = Path()
+                p.move(to: CGPoint(x: 2, y: floor))
+                p.addCurve(to: CGPoint(x: peak, y: top), control1: CGPoint(x: peak * 0.5, y: floor), control2: CGPoint(x: peak * 0.6, y: top))
+                p.addCurve(to: CGPoint(x: size.width - 2, y: floor - 2), control1: CGPoint(x: peak + (size.width - peak) * 0.4, y: top), control2: CGPoint(x: peak + (size.width - peak) * 0.6, y: floor - 2))
+                context.stroke(p, with: .color(tint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            }
+            .frame(width: 64, height: 30)
+            Text("\(pattern.rise >= 0 ? "+" : "")\(Int(pattern.rise.rounded()))").font(HomeType.font(.rowValue)).foregroundColor(tint).monospacedDigit()
+                .frame(minWidth: 40, alignment: .trailing)
+        }
+    }
+
+    private var tint: Color { pattern.under70 * 2 > pattern.count ? HomeTheme.blue : pattern.over180 * 2 >= pattern.count ? HomeTheme.coral : HomeTheme.green }
+}
+
 // MARK: - The hours ahead
 
 /// The next 12 hours at a glance: events as dots, plans and suggested changes as bars.
@@ -466,6 +497,9 @@ struct SuggestionsContent: View {
     var events: [AOUpcomingEvent] = []
     var showsRibbon = true
     var facts: [String] = []
+    /// "At the movies", when you are.
+    var outing: AOOuting?
+    var patterns: [AOOutingLog.Pattern] = []
     var status: String?
     var usage: String?
     var error: String?
@@ -489,6 +523,7 @@ struct SuggestionsContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             sources
+            if let outing { here(outing) }
             if showsRibbon { SuggestionDayRibbon(events: events, cards: open + planned, now: now) }
             if let error {
                 Text(error).homeStyle(.body).foregroundColor(HomeTheme.redText).fixedSize(horizontal: false, vertical: true)
@@ -506,9 +541,31 @@ struct SuggestionsContent: View {
                 heading("How it went")
                 ForEach(finished, id: \.card.id) { SuggestionOutcomeRow(card: $0.card, outcome: $0.outcome) }
             }
+            if !patterns.isEmpty {
+                heading("What going out does to you")
+                VStack(spacing: 14) { ForEach(patterns.prefix(5)) { OutingPatternRow(pattern: $0) } }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(HomeTheme.card))
+            }
             if !facts.isEmpty { learned }
             footer
         }
+    }
+
+    private func here(_ o: AOOuting) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: o.kind.symbol).font(.system(size: 14, weight: .semibold)).foregroundColor(HomeTheme.blue)
+            Text(o.kind.here).homeStyle(.body).foregroundColor(HomeTheme.ink)
+            if let name = o.name { Text(name).homeStyle(.label).foregroundColor(HomeTheme.muted).lineLimit(1) }
+            Spacer(minLength: 4)
+            ForEach(AOOuting.Source.allCases.filter { o.sources.contains($0) }, id: \.self) { s in
+                Image(systemName: s == .location ? "mappin.and.ellipse" : s == .email ? "envelope.fill" : "calendar")
+                    .font(.system(size: 11, weight: .semibold)).foregroundColor(HomeTheme.muted)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(HomeTheme.blueSoft))
     }
 
     private func heading(_ text: String) -> some View {
@@ -624,6 +681,8 @@ struct ClaudeSuggestionsView: View {
         }
         return SuggestionsContent(
             now: now, cards: center.state.suggestions, events: center.events, showsRibbon: s.calendar, facts: center.state.study?.facts ?? [],
+            outing: AOOutingLog.current(center.outings.log, now: now, locationKnown: s.location && center.location.isAuthorized),
+            patterns: AOOutingLog.patterns(center.outings.log),
             status: status, usage: "\(looks) of \(s.budget.looks) looks today, \(SuggestionUsage.tokens(used.tokens)) tokens, \(SuggestionUsage.dollars(used.cost))",
             error: center.state.error, isLooking: center.isLooking,
             connected: [("calendar", s.calendar && AOCalendarSource.isAuthorized), ("envelope.fill", center.isGmailConnected),
@@ -709,6 +768,26 @@ struct ClaudeSuggestionsSettings: View {
                     Section {
                         ForEach(study.facts, id: \.self) { Text($0).font(.subheadline) }
                     } header: { Text("Learned \(study.date.formatted(.relative(presentation: .named)))") }
+                }
+
+                let recent = center.outings.log.filter { $0.start < Date() }.suffix(15).reversed()
+                if !recent.isEmpty {
+                    Section {
+                        ForEach(Array(recent)) { o in
+                            HStack {
+                                Label(o.name ?? o.kind.name, systemImage: o.kind.symbol).lineLimit(1)
+                                Spacer(minLength: 8)
+                                VStack(alignment: .trailing, spacing: 1) {
+                                    Text(o.start.formatted(.dateTime.month(.abbreviated).day())).font(.caption)
+                                    if let r = o.response { Text("\(Int(r.start)) to \(Int(r.peak))").font(.caption.monospacedDigit()) }
+                                }
+                                .foregroundColor(.secondary)
+                            }
+                            .swipeActions { Button("Not right", role: .destructive) { center.removeOuting(o) } }
+                        }
+                    } header: { Text("Outings") } footer: {
+                        Text("Worked out on this phone from tickets, your calendar and where you were, with your glucose from the start to its peak. Swipe one away if it's wrong.")
+                    }
                 }
 
                 Section {
@@ -820,7 +899,7 @@ struct GmailSetupView: View {
     }
 
     private var privacy: some View {
-        Text("Read only. Loop searches for emails that look like plans (reservations, tickets, deliveries, invitations) and sends only their sender, subject and preview line to Claude, at most \(AOMailFilter.maxSent) at a time. Codes, banking, medical and password emails are skipped on the phone. The sign-in stays in this phone's Keychain.")
+        Text("Read only. Loop searches for emails that look like plans (reservations, tickets, deliveries, invitations) and sends only their sender, subject and preview line, plus the time and place from a ticket, to Claude, at most \(AOMailFilter.maxSent) at a time. Codes, banking, medical and password emails are skipped on the phone. The sign-in stays in this phone's Keychain.")
     }
 
     private func step(_ n: Int, _ text: String, link: String) -> some View {
