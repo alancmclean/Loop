@@ -206,6 +206,12 @@ final class HomeScreenshotTests: XCTestCase {
         model.insulinOnBoard = "2.35 U"
         model.carbsOnBoard = "24 g"
         model.basalRate = "0.85 U/hr"
+        // A pod with most of its life left; while bolusing, one that's nearly empty and past its expiry.
+        if case .idle = bolus {
+            model.insulinSupply = HomeInsulinSupply(amount: .moreThan(50), expiresAt: now.addingTimeInterval(38.5 * 3600), stopsAt: now.addingTimeInterval(46.5 * 3600))
+        } else {
+            model.insulinSupply = HomeInsulinSupply(amount: .units(8.3), expiresAt: now.addingTimeInterval(-2.5 * 3600), stopsAt: now.addingTimeInterval(5.5 * 3600 + 30))
+        }
         return model
     }
 }

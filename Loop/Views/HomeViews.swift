@@ -198,11 +198,15 @@ final class HomeViewModel: ObservableObject {
     @Published var insulinToday: String?
     /// Today so far against a typical day by the same time; nil until there's enough history.
     @Published var insulinComparison: HomeInsulinComparison?
+    /// Insulin left in the pod or pump, and when it expires; nil until it's known.
+    @Published var insulinSupply: HomeInsulinSupply?
 
     @Published var unit: HKUnit = .milligramsPerDeciliter
 
     var onInsulinTap: () -> Void = {}
     var onCarbsTap: () -> Void = {}
+    /// Opens the pump's own screen.
+    var onPumpTap: () -> Void = {}
     /// Tapped the bolus panel while delivering: the view controller asks to confirm, then cancels.
     /// (The confirmation can't be a SwiftUI dialog: those don't present from a hosted table cell.)
     var onCancelBolus: () -> Void = {}
@@ -433,6 +437,135 @@ struct HomeInsulinComparison: Equatable {
         // Early in the day the totals are too small for a percentage to mean much.
         guard typical >= 2 else { return nil }
         return HomeInsulinComparison(today: today, typical: typical)
+    }
+}
+
+/// The insulin left in the pod (or pump), and how long the pod can still be used.
+///
+/// Pump drivers are plugins, and LoopKit has no common way to ask for an expiry, so this reads
+/// the state the pod drivers save. If a driver ever renames a value the row shows "--"; it never
+/// falls back to a guess.
+struct HomeInsulinSupply: Equatable {
+    enum Amount: Equatable {
+        case units(Double)
+        /// Omnipod pods only measure their last 50 U; before that all they report is "more than 50".
+        case moreThan(Double)
+        case noPod
+        case unknown
+    }
+
+    var amount: Amount
+    /// The end of the pod's rated wear.
+    var expiresAt: Date? = nil
+    /// When it stops delivering, some hours after it expires.
+    var stopsAt: Date? = nil
+    /// The pod has failed or been stopped, so there's nothing left to count down to.
+    var isStopped = false
+    /// At or below this many units, the amount is shown in red (your own low reservoir reminder, if set).
+    var lowAt: Double = HomeInsulinSupply.defaultLowAt
+
+    static let defaultLowAt = 10.0
+    static let podMaxReading = 50.0
+    /// Pods deliver for 80 hours: 72 rated, then 8 more.
+    static let podGrace: TimeInterval = 8 * 3600
+    /// Less than this left before it expires is shown in red.
+    static let expiringSoon: TimeInterval = 6 * 3600
+    /// How old another pump's last stored reservoir reading can be and still be shown.
+    static let maxReadingAge: TimeInterval = 6 * 3600
+
+    /// - Parameters:
+    ///   - pumpIdentifier: The pump driver's plugin identifier.
+    ///   - rawState: The state the driver saves.
+    ///   - lastReading: The last reservoir reading Loop stored. Not used for Omnipod: nothing is
+    ///     stored above 50 U, so with a new pod it would still be the end of the previous one.
+    static func make(pumpIdentifier: String, rawState: [String: Any], lastReading: (units: Double, date: Date)?, now: Date = Date()) -> HomeInsulinSupply {
+        if pumpIdentifier.hasPrefix("Omni") {
+            let lowAt = rawState["lowReservoirReminderValue"] as? Double ?? defaultLowAt
+            guard let pod = rawState["podState"] as? [String: Any] else {
+                return HomeInsulinSupply(amount: .noPod, lowAt: lowAt)
+            }
+            let measurements = pod["lastInsulinMeasurements"] as? [String: Any]
+            let amount: Amount
+            if let units = measurements?["reservoirLevel"] as? Double {
+                amount = units > podMaxReading ? .moreThan(podMaxReading) : .units(max(0, units))
+            } else {
+                amount = .unknown
+            }
+            // 9 and 10: activation timed out, or the pod isn't compatible.
+            let failedSetup = (pod["setupProgress"] as? Int ?? 0) >= 9
+            let stopped = failedSetup || pod["fault"] != nil || pod["deliveryStoppedAt"] != nil
+            let expiresAt = stopped ? nil : pod["expiresAt"] as? Date
+            return HomeInsulinSupply(amount: amount, expiresAt: expiresAt, stopsAt: expiresAt?.addingTimeInterval(podGrace),
+                                     isStopped: stopped, lowAt: lowAt)
+        }
+
+        var supply = HomeInsulinSupply(amount: .unknown)
+        if let reading = lastReading, now.timeIntervalSince(reading.date) <= maxReadingAge {
+            supply.amount = .units(max(0, reading.units))
+        }
+        // Medtrum patches expire too.
+        if rawState["patchSessionEnded"] as? Bool != true, let expiresAt = rawState["patchGracePeriodFrom"] as? Date {
+            supply.expiresAt = expiresAt
+            supply.stopsAt = rawState["patchExpiresAt"] as? Date
+        }
+        return supply
+    }
+
+    /// Rounded down, so it never shows more insulin than there is.
+    var amountText: String? {
+        switch amount {
+        case .units(let units):
+            // The small addition keeps e.g. 8.3, stored as 8.29999…, from becoming 8.2.
+            let tenths = Int((units * 10 + 1e-6).rounded(.down))
+            return units < 10
+                ? String(format: NSLocalizedString("%.1f U", comment: "Home tile value: insulin units (1: units)"), Double(tenths) / 10)
+                : String(format: NSLocalizedString("%d U", comment: "Home insulin left, whole units (1: units)"), tenths / 10)
+        case .moreThan(let units):
+            return String(format: NSLocalizedString("%d+ U", comment: "Home insulin left, more than the pod can measure (1: units)"), Int(units))
+        case .noPod:
+            return NSLocalizedString("No pod", comment: "Home insulin left: no pod is paired")
+        case .unknown:
+            return nil
+        }
+    }
+
+    var isLow: Bool {
+        if case .units(let units) = amount { return units <= lowAt }
+        return false
+    }
+
+    /// "Expires in 1 d 14 h", then "Expired, 5 h left" until it stops.
+    func expiryText(now: Date) -> String? {
+        if isStopped { return NSLocalizedString("Pod stopped", comment: "Home insulin left badge: the pod failed or was stopped") }
+        guard let expiresAt = expiresAt else { return nil }
+        let left = expiresAt.timeIntervalSince(now)
+        if left > 0 {
+            return String(format: NSLocalizedString("Expires in %@", comment: "Home insulin left badge (1: time)"), Self.duration(left))
+        }
+        if let stopsAt = stopsAt, stopsAt > now {
+            return String(format: NSLocalizedString("Expired, %@ left", comment: "Home insulin left badge: past its expiry but still delivering (1: time)"),
+                          Self.duration(stopsAt.timeIntervalSince(now)))
+        }
+        return NSLocalizedString("Expired", comment: "Home insulin left badge")
+    }
+
+    func isExpiryUrgent(now: Date) -> Bool {
+        isStopped || (expiresAt.map { $0.timeIntervalSince(now) < Self.expiringSoon } ?? false)
+    }
+
+    /// Rounded down: "2 d", "1 d 14 h", "5 h 20 min", "20 min".
+    static func duration(_ interval: TimeInterval) -> String {
+        let minutes = max(1, Int(interval / 60))
+        if minutes < 60 { return String(format: NSLocalizedString("%d min", comment: "Duration in minutes"), minutes) }
+        let hours = minutes / 60
+        if hours < 24 {
+            let m = minutes % 60
+            return m == 0 ? String(format: NSLocalizedString("%d h", comment: "Duration in hours"), hours)
+                          : String(format: NSLocalizedString("%1$d h %2$d min", comment: "Duration in hours and minutes"), hours, m)
+        }
+        let h = hours % 24
+        return h == 0 ? String(format: NSLocalizedString("%d d", comment: "Duration in days"), hours / 24)
+                      : String(format: NSLocalizedString("%1$d d %2$d h", comment: "Duration in days and hours"), hours / 24, h)
     }
 }
 
@@ -1827,8 +1960,31 @@ struct HomeStatsView: View {
             HomeStatRow(title: NSLocalizedString("Carbs active", comment: "Home stats row"), value: model.carbsOnBoard, action: model.onCarbsTap)
             divider
             HomeStatRow(title: NSLocalizedString("Basal now", comment: "Home stats row"), value: model.basalRate, action: model.onInsulinTap)
+            divider
+            HomeStatRow(title: NSLocalizedString("Insulin left", comment: "Home stats row: insulin remaining in the pod or pump"), value: model.insulinSupply?.amountText,
+                        valueColor: model.insulinSupply?.isLow == true ? HomeTheme.redText : HomeTheme.ink,
+                        accessory: AnyView(expiryBadge), action: model.onPumpTap)
         }
         .padding(.vertical, 4)
+    }
+
+    /// Time until the pod expires; counts down by itself.
+    @ViewBuilder
+    private var expiryBadge: some View {
+        if let supply = model.insulinSupply, supply.expiresAt != nil || supply.isStopped {
+            TimelineView(.periodic(from: .now, by: 60)) { _ in
+                let now = Date()
+                Text(supply.expiryText(now: now) ?? "")
+                    .homeStyle(.caption)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundColor(supply.isExpiryUrgent(now: now) ? HomeTheme.redText : HomeTheme.muted)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Capsule().fill(HomeTheme.chipNeutral))
+            }
+        }
     }
 
     /// Today's insulin so far against a typical day by this time.
@@ -1908,6 +2064,7 @@ struct HomeTile: View {
 struct HomeStatRow: View {
     let title: String
     let value: String?
+    var valueColor: Color = HomeTheme.ink
     var accessory: AnyView? = nil
     var action: (() -> Void)? = nil
 
@@ -1925,7 +2082,7 @@ struct HomeStatRow: View {
                 }
                 Text(value ?? "--")
                     .homeStyle(.rowValue)
-                    .foregroundColor(HomeTheme.ink)
+                    .foregroundColor(valueColor)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

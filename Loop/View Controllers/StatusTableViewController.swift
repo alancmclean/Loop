@@ -669,6 +669,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         bolusState = deviceManager.pumpManager?.status.bolusState ?? .noBolus
         deviceManager.pumpManager?.removeStatusObserver(self)
         deviceManager.pumpManager?.addStatusObserver(self, queue: .main)
+        updateHomeInsulinSupply()
     }
     
     private lazy var statusCharts = StatusChartsManager(colors: .primary, settings: .default, traitCollection: traitCollection)
@@ -970,6 +971,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 }
             }
             self.homeModel.carbsOnBoard = self.currentCOBDescription
+            self.updateHomeInsulinSupply()
 
             self.tableView.beginUpdates()
             if let hudView = self.hudView {
@@ -1070,6 +1072,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         homeModel.onCarbsTap = { [weak self] in
             self?.performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: nil)
         }
+        homeModel.onPumpTap = { [weak self] in
+            self?.presentPumpScreen()
+        }
         homeModel.onCancelBolus = { [weak self] in
             self?.confirmCancelBolus()
         }
@@ -1079,6 +1084,29 @@ final class StatusTableViewController: LoopChartsTableViewController {
         homeModel.onScrubbingChange = { [weak self] scrubbing in
             self?.tableView.isScrollEnabled = !scrubbing
         }
+    }
+
+    /// Insulin left in the pod or pump, and when it expires.
+    private func updateHomeInsulinSupply() {
+        let supply = deviceManager.pumpManager.map { pump in
+            HomeInsulinSupply.make(pumpIdentifier: pump.pluginIdentifier,
+                                   rawState: pump.rawState,
+                                   lastReading: deviceManager.doseStore.lastReservoirValue.map { (units: $0.unitVolume, date: $0.startDate) })
+        }
+        if homeModel.insulinSupply != supply {
+            homeModel.insulinSupply = supply
+        }
+    }
+
+    /// The pump's own screen (reservoir, expiry, replacing the pod), or setting one up if there's none.
+    private func presentPumpScreen() {
+        guard var pumpScreen = deviceManager.pumpManager?.settingsViewController(bluetoothProvider: deviceManager.bluetoothProvider, colorPalette: .default, allowDebugFeatures: FeatureFlags.allowDebugFeatures, allowedInsulinTypes: deviceManager.allowedInsulinTypes) else {
+            executeHUDTapAction(deviceManager.didTapOnPumpStatus(), from: nil)
+            return
+        }
+        pumpScreen.pumpManagerOnboardingDelegate = deviceManager
+        pumpScreen.completionDelegate = self
+        present(pumpScreen, animated: true)
     }
 
     /// Feeds the home card and chart.
@@ -2467,6 +2495,7 @@ extension UIAlertController {
 
 extension StatusTableViewController: CompletionDelegate {
     func completionNotifyingDidComplete(_ object: CompletionNotifying) {
+        updateHomeInsulinSupply()   // the pod may have just been changed
         if let vc = object as? UIViewController {
             if presentedViewController === vc {
                 dismiss(animated: true, completion: nil)
