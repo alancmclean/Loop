@@ -65,6 +65,76 @@ final class HomeStatsTests: XCTestCase {
         XCTAssertEqual(HomeInsulinComparison(today: 10, typical: 10).percent, 0)
     }
 
+    // MARK: - Insulin left and pod expiry
+
+    /// The parts of the Omnipod driver's saved state the home screen reads.
+    private func podState(units: Double?, expiresAt: Date, extra: [String: Any] = [:]) -> [String: Any] {
+        var measurements: [String: Any] = ["validTime": expiresAt.addingTimeInterval(-10 * hour), "delivered": 60.0]
+        measurements["reservoirLevel"] = units
+        let pod: [String: Any] = ["expiresAt": expiresAt, "lastInsulinMeasurements": measurements]
+        return ["lowReservoirReminderValue": 20.0, "podState": pod.merging(extra) { $1 }]
+    }
+
+    func testPodAboveFiftyIgnoresThePreviousPodsReading() {
+        let now = date(2026, 12, 29, 12)
+        // Pods report 51.15 for "more than 50"; Loop's store still holds the last pod's 3.2 U.
+        let s = HomeInsulinSupply.make(pumpIdentifier: "Omni", rawState: podState(units: 51.15, expiresAt: now.addingTimeInterval(38.5 * hour)),
+                                       lastReading: (units: 3.2, date: now.addingTimeInterval(-hour)), now: now)
+        XCTAssertEqual(s.amountText, "50+ U")
+        XCTAssertFalse(s.isLow)
+        XCTAssertEqual(s.expiryText(now: now), "Expires in 1 d 14 h")
+        XCTAssertFalse(s.isExpiryUrgent(now: now))
+    }
+
+    func testPodAmountRoundsDownAndTurnsLowAtYourReminder() {
+        let now = date(2026, 12, 29, 12)
+        func supply(_ units: Double?) -> HomeInsulinSupply {
+            HomeInsulinSupply.make(pumpIdentifier: "Omni", rawState: podState(units: units, expiresAt: now.addingTimeInterval(hour)), lastReading: nil, now: now)
+        }
+        XCTAssertEqual(supply(50).amountText, "50 U")
+        XCTAssertEqual(supply(38.95).amountText, "38 U")
+        XCTAssertFalse(supply(20.05).isLow)
+        XCTAssertTrue(supply(20).isLow)
+        XCTAssertEqual(supply(9.95).amountText, "9.9 U")
+        XCTAssertEqual(supply(8.3).amountText, "8.3 U")
+        XCTAssertEqual(supply(0).amountText, "0.0 U")
+        XCTAssertNil(supply(nil).amountText)
+    }
+
+    func testPodExpiryCountsDownThenShowsTimeUntilItStops() {
+        let expires = date(2026, 12, 29, 12)
+        let s = HomeInsulinSupply.make(pumpIdentifier: "Omni", rawState: podState(units: 30, expiresAt: expires), lastReading: nil, now: expires)
+        XCTAssertEqual(s.expiryText(now: expires.addingTimeInterval(-48 * hour)), "Expires in 2 d")
+        XCTAssertEqual(s.expiryText(now: expires.addingTimeInterval(-6 * hour)), "Expires in 6 h")
+        XCTAssertFalse(s.isExpiryUrgent(now: expires.addingTimeInterval(-6 * hour)))
+        XCTAssertEqual(s.expiryText(now: expires.addingTimeInterval(-5 * hour - 20 * 60)), "Expires in 5 h 20 min")
+        XCTAssertTrue(s.isExpiryUrgent(now: expires.addingTimeInterval(-5 * hour)))
+        XCTAssertEqual(s.expiryText(now: expires.addingTimeInterval(-20)), "Expires in 1 min")
+        XCTAssertEqual(s.expiryText(now: expires.addingTimeInterval(3 * hour)), "Expired, 5 h left")
+        XCTAssertEqual(s.expiryText(now: expires.addingTimeInterval(8 * hour)), "Expired")
+    }
+
+    func testStoppedOrMissingPodHasNoCountdown() {
+        let now = date(2026, 12, 29, 12)
+        let stopped = HomeInsulinSupply.make(pumpIdentifier: "Omni", rawState: podState(units: 30, expiresAt: now.addingTimeInterval(20 * hour), extra: ["deliveryStoppedAt": now]),
+                                             lastReading: nil, now: now)
+        XCTAssertNil(stopped.expiresAt)
+        XCTAssertEqual(stopped.expiryText(now: now), "Pod stopped")
+
+        let none = HomeInsulinSupply.make(pumpIdentifier: "Omni", rawState: [:], lastReading: (units: 12, date: now), now: now)
+        XCTAssertEqual(none.amountText, "No pod")
+        XCTAssertNil(none.expiryText(now: now))
+    }
+
+    func testOtherPumpsUseTheStoredReadingWhileItsRecent() {
+        let now = date(2026, 12, 29, 12)
+        let fresh = HomeInsulinSupply.make(pumpIdentifier: "Dana", rawState: [:], lastReading: (units: 142.6, date: now.addingTimeInterval(-hour)), now: now)
+        XCTAssertEqual(fresh.amountText, "142 U")
+        XCTAssertNil(fresh.expiryText(now: now))
+        let old = HomeInsulinSupply.make(pumpIdentifier: "Dana", rawState: [:], lastReading: (units: 142.6, date: now.addingTimeInterval(-7 * hour)), now: now)
+        XCTAssertNil(old.amountText)
+    }
+
     // MARK: - Insulin on past days up to the same time
 
     func testSameTimeTotalsCountsBolusesBeforeCutoffOnly() {
